@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Karachi-Bites — Restaurants, 3D Dining &amp; Bank Deal Tokens</title>
+    <meta
+      name="description"
+      content="Discover Karachi's best restaurants and cafes, walk inside interactive 3D dining rooms, read verified diner reviews, estimate your bill and unlock stacked bank discounts."
+    />
+    <meta property="og:title" content="Karachi-Bites — Restaurants, 3D Dining &amp; Bank Deal Tokens" />
+    <meta
+      property="og:description"
+      content="Discover Karachi's best restaurants and cafes, walk inside interactive 3D dining rooms, read verified diner reviews, estimate your bill and unlock stacked bank discounts."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#140d09" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%23170e09'/%3E%3Crect x='4' y='4' width='32' height='32' rx='5' fill='%23e6b96e'/%3E%3Cpath d='M13 10v20M13 20l11-10M16 18l9 12' stroke='%23170e09' stroke-width='3.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <a class="sr" href="#/">Karachi-Bites home</a>
+    <header class="site-header">
+      <div class="wrap hd">
+        <a class="brand" href="#/" aria-label="Karachi-Bites home">
+          <svg viewBox="0 0 40 40" aria-hidden="true">
+            <rect x="2" y="2" width="36" height="36" rx="7" fill="#e6b96e" />
+            <circle cx="35" cy="5" r="7" fill="#170e09" />
+            <path d="M13 10v20M13 20l11-10M16 18l9 12" stroke="#170e09" stroke-width="3.6" fill="none" stroke-linecap="round" />
+          </svg>
+          <span>Karachi<b>-Bites</b></span>
+        </a>
+        <button class="burger" id="burger" aria-label="Toggle menu" aria-expanded="false" data-act="navtoggle">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+        </button>
+        <nav class="nav" id="nav" aria-label="Primary">
+          <a href="#/" data-nav="">Explore</a>
+          <a href="#/deals" data-nav="deals">Deal Tokens</a>
+          <a href="#/how" data-nav="how">How it works</a>
+          <a href="#/" data-act="walk3d:">Walk in 3D</a>
+          <a class="btn btn-sm btn-primary nav-cta" href="#/deals">Get a token</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="app" tabindex="-1"></main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="ft">
+          <div>
+            <a class="brand" href="#/">
+              <svg viewBox="0 0 40 40" aria-hidden="true">
+                <rect x="2" y="2" width="36" height="36" rx="7" fill="#e6b96e" />
+                <circle cx="35" cy="5" r="7" fill="#170e09" />
+                <path d="M13 10v20M13 20l11-10M16 18l9 12" stroke="#170e09" stroke-width="3.6" fill="none" stroke-linecap="round" />
+              </svg>
+              <span>Karachi<b>-Bites</b></span>
+            </a>
+            <p>Karachi's curated restaurant directory, built on honest diner numbers, interactive 3D dining previews and stacked bank rewards.</p>
+          </div>
+          <div>
+            <h4>Explore</h4>
+            <ul>
+              <li><a href="#/">Restaurants &amp; cafes</a></li>
+              <li><a href="#/deals">Deal token generator</a></li>
+              <li><a href="#/how">How it works</a></li>
+              <li><a href="#/" data-act="walk3d:">Walk in 3D</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Good to know</h4>
+            <ul>
+              <li>Offers follow partner bank terms.</li>
+              <li>Tokens are redeemed at the restaurant table.</li>
+              <li>Prices shown in PKR.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="ft-bot">
+          <span>&copy; <span id="yr"></span> Karachi-Bites. Crafted for Karachi's table.</span>
+          <span>Timings shown in Pakistan Standard Time</span>
+        </div>
+      </div>
+    </footer>
+
+    <div id="modal-root"></div>
+    <div id="admin-root" aria-hidden="true"></div>
+    <div id="toast-root" role="status" aria-live="polite"></div>
+    <div id="print-zone"></div>
+
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

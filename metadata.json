@@ -1,0 +1,6 @@
+{
+  "name": "Karachi-Bites",
+  "description": "Discover Karachi's finest restaurants and cafes, walk inside interactive 3D dining rooms, read verified diner reviews, estimate your bill, and unlock stacked bank deal tokens.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
