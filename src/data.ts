@@ -105,6 +105,26 @@ export interface TokenMenuItem {
   price: number;
 }
 
+export type WalkZoneKey = 'window' | 'dining' | 'lounge' | 'bar' | 'terrace' | 'cabana' | 'roof';
+export type WalkSeatStatus = 'default' | 'available' | 'reserved' | 'removed';
+
+export interface WalkSeatOverride {
+  status: WalkSeatStatus;
+  seats?: number;
+  note?: string;
+}
+
+export interface WalkTableBlueprint {
+  id: number;
+  z: WalkZoneKey;
+  x: number;
+  zz: number;
+  s: number;
+  defaultFree: boolean;
+  y?: number;
+  baseY?: number;
+}
+
 export interface TokenRecord {
   id: string;
   code: string;
@@ -127,6 +147,14 @@ export interface TokenRecord {
   subtotal?: number;
   discountedTotal?: number;
   source?: 'deals' | 'walk3d';
+  tableId?: number;
+  zone?: WalkZoneKey;
+  seatNumbers?: number[];
+  visitDate?: string;
+  visitTime?: string;
+  phone?: string;
+  occasion?: string;
+  note?: string;
 }
 
 export interface AppState {
@@ -135,6 +163,7 @@ export interface AppState {
   deals: Deal[];
   reviews: Review[];
   tokens: TokenRecord[];
+  seatConfig?: Record<string, Record<string, WalkSeatOverride>>;
 }
 
 export interface WalkTheme {
@@ -818,7 +847,7 @@ export function seed(): AppState {
   ];
   tokens[1].status = 'redeemed';
 
-  return { v: 1, restaurants, deals, reviews, tokens };
+  return { v: 1, restaurants, deals, reviews, tokens, seatConfig: {} };
 }
 
 /* ---------- persistence ---------- */
@@ -842,6 +871,10 @@ export function load(): AppState {
             migrated = true;
           }
         });
+        if (!o.seatConfig || typeof o.seatConfig !== 'object') {
+          o.seatConfig = {};
+          migrated = true;
+        }
         if (migrated) {
           try {
             localStorage.setItem(LS_KEY, JSON.stringify(o));
@@ -1301,6 +1334,206 @@ export function getWalkVoucherQuote(
     dealId: hasMenu ? 'web_seat_menu' : 'web_seat_only',
     dealTitle: hasMenu ? 'Website Seat & Menu Voucher' : 'Website Seating Voucher',
   };
+}
+
+/* ---------- Walk-3D Shared Blueprint & Seat/Voucher Sync Helpers ---------- */
+export function walkZoneLabel(r: Restaurant, z: WalkZoneKey): string {
+  const th = theme3d(r);
+  const seaside = th.kind === 'seaside';
+  const parlour = th.deco === 'parlour';
+  const bistro = r.id === 'r_xanders';
+  switch (z) {
+    case 'window':
+      return seaside ? 'Sea-View Windows' : bistro ? 'Sunny Window Bistro' : 'Window Tables';
+    case 'dining':
+      return bistro ? 'Bistro & Communal Hall' : 'Dining Room';
+    case 'lounge':
+      return bistro ? 'Cognac Banquettes' : 'Banquette Lounge';
+    case 'bar':
+      return parlour ? 'Ice Cream Counter Seats' : bistro ? 'Coffee & Bar Counter Seats' : 'Bar Counter Seats';
+    case 'terrace':
+      return seaside ? 'Sea-Side Deck' : 'Garden Terrace';
+    case 'cabana':
+      return seaside ? 'Do Darya Pier Cabanas' : 'Garden Pavilion';
+    case 'roof':
+      return 'Rooftop Lounge';
+  }
+}
+
+export function getWalkTableBlueprint(r: Restaurant): WalkTableBlueprint[] {
+  const th = theme3d(r);
+  const seaside = th.kind === 'seaside';
+  const bistro = r.id === 'r_xanders';
+  const list: WalkTableBlueprint[] = [];
+  let tId = 21;
+  const add = (z: WalkZoneKey, x: number, zz: number, s: number, defaultFree: boolean, y?: number, baseY = 0) =>
+    list.push({ id: tId++, z, x, zz, s, defaultFree, y, baseY });
+
+  [-12.25, -8.75, -5.25, -1.75, 1.75, 5.25].forEach((x, i) =>
+    add('window', x, 5.2, 2 + (i % 2) * 2, [0, 3, 4].includes(i))
+  );
+
+  if (seaside) {
+    [
+      [-13.8, 1.8, 4, false],
+      [-9.2, 0.3, 8, true],
+      [-4.6, 1.8, 4, true],
+      [-1.4, -0.6, 6, true],
+      [2.6, 1.8, 4, false],
+      [5.8, 0.2, 4, true],
+      [-13.8, -1.5, 2, true],
+      [-4.6, -1.6, 4, false],
+      [2.6, -1.6, 2, true],
+    ].forEach(([x, zz, s, f]) => add('dining', x as number, zz as number, s as number, f as boolean));
+  } else if (bistro) {
+    [
+      [-6.8, 0.4, 8, true],
+      [1.8, 1.6, 6, true],
+      [-12.2, 1.8, 4, false],
+      [-12.2, -1.6, 4, true],
+      [-1.8, -1.6, 4, true],
+      [4.8, -1.2, 4, false],
+      [-7.2, -2.0, 2, true],
+      [-2.0, 2.0, 2, false],
+      [5.0, 2.2, 2, true],
+    ].forEach(([x, zz, s, f]) => add('dining', x as number, zz as number, s as number, f as boolean));
+  } else {
+    [1.8, -1.5].forEach((z, row) =>
+      [-13.75, -11, -8.25, -5.5, -2.75, 0, 2.75, 5.5].forEach((x, i) =>
+        add('dining', x, z, (i + row) % 3 ? 4 : 2, (row ? [1, 4, 7] : [2, 6]).includes(i))
+      )
+    );
+  }
+
+  if (th.deco === 'parlour') {
+    [-16.2, -12.8].forEach((x, i) => add('lounge', x, -5.1, 4, i === 0));
+  } else if (bistro) {
+    [-15.8, -13.1, -10.4].forEach((x, i) => add('lounge', x, -5.2, 4, i !== 1));
+  } else {
+    [-16, -13.5, -11].forEach((x, i) => add('lounge', x, -5.2, 4, i !== 1));
+  }
+
+  (bistro ? [-3.8, -1.4, 1.0, 3.4] : [-3.9, -1.3, 1.3, 3.9]).forEach((x, idx) =>
+    add('bar', x, -4.55, 2, idx !== 2)
+  );
+
+  if (seaside) {
+    [
+      [-9.6, 19.6, 4, true],
+      [-5.6, 19.6, 6, true],
+      [-2.0, 19.6, 2, false],
+      [2.0, 19.6, 4, true],
+      [5.6, 19.6, 6, true],
+      [9.6, 19.6, 2, true],
+    ].forEach(([x, zz, s, f]) => add('terrace', x as number, zz as number, s as number, f as boolean, undefined, 0.34));
+    add('cabana', -6.8, 27.6, 8, true, undefined, 0.14);
+    add('cabana', 6.8, 27.6, 6, true, undefined, 0.14);
+  } else {
+    [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5].forEach((x, i) =>
+      add('terrace', x, 10.2, i % 2 ? 4 : 2, i === 1 || i === 4)
+    );
+    [-5.5, 5.5].forEach((x) => add('cabana', x, 22, 6, true));
+  }
+
+  if (th.roof) {
+    [-14, -11, -8, -5, -2, 1, 4, 7].forEach((x, i) =>
+      add('roof', x, 3.8, i % 2 ? 4 : 2, [1, 2, 5, 6].includes(i), 1)
+    );
+    [
+      [-12, -3],
+      [-9, -3],
+      [-6, -3],
+      [5.5, -2.4],
+      [8.4, -2.4],
+    ].forEach((p, i) => add('roof', p[0], p[1], i % 2 ? 2 : 4, [0, 3].includes(i), 1));
+  }
+
+  return list;
+}
+
+export function getSeatOverride(restId: string, tableId: number): WalkSeatOverride | undefined {
+  return S.seatConfig?.[restId]?.[String(tableId)];
+}
+
+export function setSeatOverride(restId: string, tableId: number, patch: Partial<WalkSeatOverride> | null): void {
+  if (!S.seatConfig) S.seatConfig = {};
+  if (!S.seatConfig[restId]) S.seatConfig[restId] = {};
+  const key = String(tableId);
+  if (!patch) {
+    delete S.seatConfig[restId][key];
+    return;
+  }
+  const cur = S.seatConfig[restId][key] || { status: 'default' as WalkSeatStatus };
+  const next: WalkSeatOverride = { ...cur, ...patch };
+  if (next.status === 'default' && !next.seats && !next.note) {
+    delete S.seatConfig[restId][key];
+  } else {
+    S.seatConfig[restId][key] = next;
+  }
+}
+
+export function getTableBookings(restId: string, tableId: number): TokenRecord[] {
+  return S.tokens
+    .filter((t) => t.restId === restId && t.tableId === tableId)
+    .sort((a, b) => b.issuedAt - a.issuedAt);
+}
+
+export interface EffectiveWalkTableState {
+  bp: WalkTableBlueprint;
+  override?: WalkSeatOverride;
+  bookings: TokenRecord[];
+  activeBooking?: TokenRecord;
+  seats: number;
+  removed: boolean;
+  isBooked: boolean;
+  isAvailable: boolean;
+  stateKind: 'available' | 'booked_user' | 'reserved_admin' | 'removed';
+}
+
+export function getEffectiveWalkTable(r: Restaurant, bp: WalkTableBlueprint): EffectiveWalkTableState {
+  const override = getSeatOverride(r.id, bp.id);
+  const bookings = getTableBookings(r.id, bp.id);
+  const activeBooking = bookings[0];
+  const seats = override?.seats && override.seats >= 1 ? override.seats : bp.s;
+  const removed = override?.status === 'removed';
+
+  let stateKind: EffectiveWalkTableState['stateKind'];
+  if (removed) {
+    stateKind = 'removed';
+  } else if (override?.status === 'available') {
+    stateKind = 'available';
+  } else if (activeBooking) {
+    stateKind = 'booked_user';
+  } else if (override?.status === 'reserved') {
+    stateKind = 'reserved_admin';
+  } else {
+    stateKind = bp.defaultFree ? 'available' : 'reserved_admin';
+  }
+
+  return {
+    bp,
+    override,
+    bookings,
+    activeBooking,
+    seats,
+    removed,
+    isBooked: stateKind === 'booked_user' || stateKind === 'reserved_admin',
+    isAvailable: stateKind === 'available',
+    stateKind,
+  };
+}
+
+export function releaseTableBooking(restId: string, tableId: number, revokeVouchers = false): void {
+  if (revokeVouchers) {
+    S.tokens = S.tokens.filter((t) => !(t.restId === restId && t.tableId === tableId));
+  } else {
+    S.tokens.forEach((t) => {
+      if (t.restId === restId && t.tableId === tableId) {
+        delete t.tableId;
+      }
+    });
+  }
+  setSeatOverride(restId, tableId, { status: 'available' });
 }
 
 function rr(x: CanvasRenderingContext2D, l: number, t: number, w: number, h: number, r: number): void {

@@ -29,7 +29,9 @@ import {
   fmtDT,
   fmtDate,
   fmtVisit,
+  getEffectiveWalkTable,
   getMine,
+  getWalkTableBlueprint,
   hoursText,
   icon,
   initials,
@@ -41,23 +43,28 @@ import {
   maxBy,
   pad,
   ratingOf,
+  releaseTableBooking,
   reloadState,
   reviewsOf,
   safeUrl,
   save as saveState,
   seed,
   setMine,
+  setSeatOverride,
   setState,
   stars,
   telHref,
   tokenStatus,
   uid,
+  walkZoneLabel,
   type BankDiscount,
   type Branch,
   type Deal,
   type Restaurant,
   type Review,
   type TokenRecord,
+  type WalkSeatStatus,
+  type WalkZoneKey,
 } from './data';
 import { focusHeroRestaurant, initHero3D, stopHero3D } from './hero3d';
 import { initDealCoin3D, stopDealCoin3D, updateDealCoin3D } from './deal3d';
@@ -1441,10 +1448,22 @@ PAGES.how = {
 /* =====================================================================
    HIDDEN ADMIN CONSOLE — stealth access only (kbadmin / Ctrl+Shift+A)
    ===================================================================== */
-type AdminTab = 'overview' | 'restaurants' | 'discounts' | 'reviews' | 'users';
-const AD: { tab: AdminTab; discRest: string; revRest: string; revQ: string; open: boolean } = {
+type AdminTab = 'overview' | 'restaurants' | 'seating' | 'discounts' | 'reviews' | 'users';
+const AD: {
+  tab: AdminTab;
+  discRest: string;
+  seatRest: string;
+  seatZone: 'all' | WalkZoneKey;
+  seatQ: string;
+  revRest: string;
+  revQ: string;
+  open: boolean;
+} = {
   tab: 'overview',
   discRest: '',
+  seatRest: '',
+  seatZone: 'all',
+  seatQ: '',
   revRest: 'all',
   revQ: '',
   open: false,
@@ -1499,6 +1518,7 @@ FORMS.login = (form) => {
 function showAdmin(): void {
   AD.open = true;
   if (!AD.discRest && S.restaurants[0]) AD.discRest = S.restaurants[0].id;
+  if (!AD.seatRest && S.restaurants[0]) AD.seatRest = S.restaurants[0].id;
   const root = $('#admin-root');
   if (!root) return;
   root.classList.add('open');
@@ -1522,6 +1542,7 @@ function closeAdmin(): void {
 const ADTABS: [AdminTab, string, string][] = [
   ['overview', 'Overview', 'grid'],
   ['restaurants', 'Restaurants', 'utensils'],
+  ['seating', '3D Seats & Vouchers', 'cube'],
   ['discounts', 'Discounts & deals', 'tag'],
   ['reviews', 'Reviews', 'chat'],
   ['users', 'Users & activity', 'users'],
@@ -1553,7 +1574,7 @@ function adOverview(): string {
     ...S.tokens.map((k) => ({
       t: k.issuedAt,
       i: 'ticket',
-      x: `<b>${esc(k.name)}</b> generated token ${esc(k.code)} for ${esc(k.restName)}`,
+      x: `<b>${esc(k.name)}</b> ${k.source === 'walk3d' ? 'booked 3D seating' : 'generated voucher'} ${esc(k.code)} (${k.pct}%) at ${esc(k.restName)}${k.seating ? ` &mdash; ${esc(k.seating)}` : ''}`,
     })),
   ]
     .sort((a, b) => b.t - a.t)
@@ -1692,12 +1713,188 @@ function adUsers(): string {
             : s.ok
               ? `<button data-act="adTokToggle:${t.id}">mark redeemed</button>`
               : ''
-        }</span><small style="margin-bottom:.4rem">${esc(t.restName)} — ${esc(t.branchName)} &middot; ${esc(t.bank)} &middot; ${t.persons} persons &middot; ${fmtDT(t.issuedAt)}</small>`;
+        } <button data-act="adTokEdit:${t.id}">edit</button> <button data-act="adTokDel:${t.id}">revoke</button></span><small style="margin-bottom:.4rem">${esc(t.restName)} — ${esc(t.branchName)}${t.seating ? ` &middot; ${esc(t.seating)}` : ''} &middot; ${esc(t.bank)} &middot; ${t.persons} persons${t.phone ? ` &middot; ${esc(t.phone)}` : ''} &middot; ${fmtDT(t.issuedAt)}</small>`;
       })
       .join('') || '<small>—</small>'}</td></tr>`;
     })
     .join('') || '<tr><td colspan="4">No users yet.</td></tr>'}
   </tbody></table></div>`
+  );
+}
+
+function seatRows(r: Restaurant): string {
+  const q = AD.seatQ.trim().toLowerCase();
+  const list = getWalkTableBlueprint(r)
+    .map((bp) => getEffectiveWalkTable(r, bp))
+    .filter((eff) => {
+      if (AD.seatZone !== 'all' && eff.bp.z !== AD.seatZone) return false;
+      if (!q) return true;
+      const b = eff.activeBooking;
+      const label = eff.bp.z === 'bar' ? `bar spot ${eff.bp.id}` : `table ${eff.bp.id}`;
+      const hay = [
+        label,
+        String(eff.bp.id),
+        walkZoneLabel(r, eff.bp.z),
+        eff.override?.note || '',
+        b?.name || '',
+        b?.phone || '',
+        b?.code || '',
+        b?.bank || '',
+        b?.dealTitle || '',
+        b?.seating || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+
+  return (
+    list
+      .map((eff) => {
+        const { bp, override, activeBooking, seats, removed, isBooked, stateKind } = eff;
+        const isBar = bp.z === 'bar';
+        const maxCap = isBar ? 4 : 8;
+        const spotName = isBar ? `Bar Spot ${bp.id}` : `Table ${bp.id}`;
+        const statusChip =
+          stateKind === 'removed'
+            ? '<span class="tk-chip off">Removed from 3D</span>'
+            : stateKind === 'booked_user'
+              ? '<span class="tk-chip warn">Booked · Walk-3D</span>'
+              : stateKind === 'reserved_admin'
+                ? '<span class="tk-chip warn">Reserved / Held</span>'
+                : '<span class="tk-chip ok">Available in 3D</span>';
+
+        let whoHtml = '';
+        if (activeBooking) {
+          const seatNums =
+            activeBooking.seatNumbers && activeBooking.seatNumbers.length
+              ? activeBooking.seatNumbers.map((s) => `Seat ${pad(s)}`).join(', ')
+              : activeBooking.seating || `${activeBooking.persons} seats`;
+          const menuNote =
+            activeBooking.menuItems && activeBooking.menuItems.length
+              ? `<small>Pre-order: ${activeBooking.menuItems.length} item(s) &middot; ${fmt(activeBooking.discountedTotal || activeBooking.subtotal || 0)}</small>`
+              : '';
+          whoHtml = `<b>${esc(activeBooking.name)}</b>${activeBooking.phone ? `<small>${esc(activeBooking.phone)}</small>` : ''}<small>${esc(activeBooking.branchName)}${activeBooking.visitDate ? ` &middot; ${esc(activeBooking.visitDate)}` : ''}${activeBooking.visitTime ? ` ${esc(activeBooking.visitTime)}` : ''}</small><small>${activeBooking.persons} guests (${esc(seatNums)})</small>${menuNote}${activeBooking.occasion || activeBooking.note ? `<small>${esc([activeBooking.occasion, activeBooking.note].filter(Boolean).join(' · '))}</small>` : ''}`;
+        } else if (stateKind === 'reserved_admin') {
+          whoHtml = `<small>${esc(override?.note || 'Held on 3D floor plan (click Free Seat to open for booking)')}</small>`;
+        } else if (removed) {
+          whoHtml = `<small>Hidden from 3D floor &amp; zone counts</small>`;
+        } else {
+          whoHtml = `<small>Open for Walk-3D booking${override?.note ? ` &middot; ${esc(override.note)}` : ''}</small>`;
+        }
+
+        let voucherHtml = '<small>—</small>';
+        if (activeBooking) {
+          const ts = tokenStatus(activeBooking);
+          voucherHtml = `<span class="tk-chip ${ts.ok ? 'ok' : 'used'}">${esc(activeBooking.code)} &middot; ${activeBooking.pct}% &middot; ${ts.label} ${
+            activeBooking.status === 'redeemed'
+              ? `<button data-act="adTokToggle:${activeBooking.id}">undo</button>`
+              : ts.ok
+                ? `<button data-act="adTokToggle:${activeBooking.id}">redeem</button>`
+                : ''
+          }</span><small>${esc(activeBooking.bank)} &middot; ${esc(activeBooking.dealTitle)}</small>`;
+        }
+
+        const actsHtml = removed
+          ? `<button class="btn btn-sm btn-sage" data-act="adSeatStatus:${bp.id}:default">${icon('check', 16)} Keep / Restore</button>`
+          : `<button class="btn btn-sm" data-act="adSeatModal:${bp.id}:${activeBooking ? 'edit' : 'book'}">${icon('edit', 16)} ${activeBooking ? 'Edit' : 'Book & Voucher'}</button>
+             ${
+               isBooked
+                 ? `<button class="btn btn-sm btn-sage" data-act="adSeatFree:${bp.id}">${icon('check', 16)} Free Seat</button>`
+                 : `<button class="btn btn-sm" data-act="adSeatStatus:${bp.id}:reserved">Hold</button>`
+             }
+             <button class="btn btn-sm btn-dark" data-act="adSeatStatus:${bp.id}:removed" title="Remove from 3D">${icon('trash', 16)} Remove</button>`;
+
+        return `<tr>
+          <td><b>${esc(spotName)}</b> ${isBar ? '<span class="tk-chip bar">Bar</span>' : ''}${bp.y ? '<span class="tk-chip">Rooftop</span>' : ''}<small>${esc(walkZoneLabel(r, bp.z))}</small>${override?.note ? `<small>${esc(override.note)}</small>` : ''}</td>
+          <td><div class="cap-ctrl"><button type="button" class="btn btn-sm" data-act="adSeatCap:${bp.id}:-1" ${removed || seats <= 1 ? 'disabled' : ''} aria-label="Decrease seats">&minus;</button><strong>${seats} ${seats === 1 ? 'seat' : 'seats'}</strong><button type="button" class="btn btn-sm" data-act="adSeatCap:${bp.id}:1" ${removed || seats >= maxCap ? 'disabled' : ''} aria-label="Increase seats">+</button></div></td>
+          <td>${statusChip}</td>
+          <td style="min-width:210px">${whoHtml}</td>
+          <td style="min-width:190px">${voucherHtml}</td>
+          <td><div class="acts">${actsHtml}</div></td>
+        </tr>`;
+      })
+      .join('') || '<tr><td colspan="6">No tables or bar seats match this filter.</td></tr>'
+  );
+}
+
+function voucherLedgerRows(r: Restaurant): string {
+  const q = AD.seatQ.trim().toLowerCase();
+  const list = S.tokens
+    .filter((t) => {
+      if (t.restId !== r.id) return false;
+      if (!q) return true;
+      return [t.code, t.name, t.phone || '', t.bank, t.dealTitle, t.seating || '', String(t.tableId || '')]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    })
+    .sort((a, b) => b.issuedAt - a.issuedAt);
+
+  return (
+    list
+      .map((t) => {
+        const s = tokenStatus(t);
+        const spot = t.tableId ? `${t.zone === 'bar' ? 'Bar Spot' : 'Table'} ${t.tableId}` : 'Unassigned';
+        return `<tr>
+          <td><span class="tk-chip ${s.ok ? 'ok' : 'used'}">${esc(t.code)} &middot; ${s.label}</span><small>${fmtDT(t.issuedAt)}</small></td>
+          <td><b>${esc(t.name)}</b>${t.phone ? `<small>${esc(t.phone)}</small>` : ''}<small>${t.persons} ${t.persons === 1 ? 'guest' : 'guests'}${t.visitDate ? ` &middot; ${esc(t.visitDate)}` : ''}${t.visitTime ? ` ${esc(t.visitTime)}` : ''}</small></td>
+          <td><b>${esc(spot)}</b><small>${esc(t.branchName)}${t.seating ? ` &middot; ${esc(t.seating)}` : ''}</small></td>
+          <td><b>${t.pct}% off</b><small>${esc(t.bank)} &middot; ${esc(t.dealTitle)}</small></td>
+          <td>${t.menuItems?.length ? `<b>${fmt(t.discountedTotal || t.subtotal || 0)}</b><small>${t.menuItems.length} item(s)</small>` : '<small>Voucher only</small>'}</td>
+          <td><div class="acts"><button class="btn btn-sm" data-act="adTokToggle:${t.id}">${t.status === 'redeemed' ? 'Set Active' : 'Redeem'}</button><button class="btn btn-sm" data-act="adTokEdit:${t.id}">${icon('edit', 16)} Edit</button><button class="btn btn-sm btn-dark" data-act="adTokDel:${t.id}">${icon('trash', 16)} Revoke</button></div></td>
+        </tr>`;
+      })
+      .join('') || '<tr><td colspan="6">No vouchers issued for this restaurant yet.</td></tr>'
+  );
+}
+
+function adSeating(): string {
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  if (r) AD.seatRest = r.id;
+  if (!r) return admHead('3D Seats & Vouchers', 'Add a restaurant first.');
+
+  const all = getWalkTableBlueprint(r).map((bp) => getEffectiveWalkTable(r, bp));
+  const active = all.filter((x) => !x.removed);
+  const avail = active.filter((x) => x.isAvailable);
+  const booked = active.filter((x) => x.isBooked);
+  const removed = all.filter((x) => x.removed);
+  const barAll = active.filter((x) => x.bp.z === 'bar');
+  const barFree = barAll.filter((x) => x.isAvailable);
+  const totalSeats = active.reduce((n, x) => n + x.seats, 0);
+  const zonesPresent = [...new Set(all.map((x) => x.bp.z))];
+  const restTokens = S.tokens.filter((t) => t.restId === r.id);
+
+  const stats: [string, string | number][] = [
+    ['Active 3D Spots', active.length],
+    ['Total Active Seats', totalSeats],
+    ['Available in 3D', avail.length],
+    ['Booked / Held', booked.length],
+    ['Bar Spots Free', `${barFree.length} / ${barAll.length}`],
+    ['Removed from 3D', removed.length],
+    ['Issued Vouchers', restTokens.length],
+  ];
+
+  return (
+    admHead(
+      '3D Seats, Bar Counter & Vouchers',
+      'Inspect Walk-3D bookings, see who reserved each table or bar seat and their voucher, edit seat counts, hold/free seats, or keep/remove spots from 3D.',
+      `<div class="acts">${
+        removed.length
+          ? `<button class="btn btn-sage" data-act="adSeatRestoreAll">${icon('check', 18)} Restore ${removed.length} removed</button>`
+          : ''
+      }<button class="btn btn-primary" data-act="adSeatOpenWalk:${r.id}">${icon('cube', 18)} Open 3D Walk-in</button></div>`
+    ) +
+    `<div class="adm-toolbar">
+      <div class="field"><label for="ad-sr">Restaurant</label><select id="ad-sr" class="select" data-bind="adSeatRest">${S.restaurants.map((x) => `<option value="${x.id}" ${x.id === r.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+      <div class="field"><label for="ad-sz">Seating Zone</label><select id="ad-sz" class="select" data-bind="adSeatZone"><option value="all" ${AD.seatZone === 'all' ? 'selected' : ''}>All zones &amp; bar (${all.length})</option>${zonesPresent.map((z) => `<option value="${z}" ${AD.seatZone === z ? 'selected' : ''}>${esc(walkZoneLabel(r, z))}</option>`).join('')}</select></div>
+      <div class="field" style="flex:1"><label for="ad-sq">Search Table, Guest or Voucher</label><input id="ad-sq" class="input" data-bind="adSeatQ" value="${esc(AD.seatQ)}" placeholder="Table #, Bar Spot #, guest name, phone or KB-XXXX"></div>
+    </div>
+    <div class="stats">${stats.map(([l, v]) => `<div class="stat"><b>${v}</b><small>${l}</small></div>`).join('')}</div>
+    <h3 class="adm-sub">3D Tables &amp; Bar Counter Seats</h3>
+    <div class="tbl-wrap" style="margin-bottom:2rem"><table class="tbl" style="min-width:980px"><thead><tr><th>Table / Spot</th><th>Seats</th><th>3D Status</th><th>Booked By (Guest Details)</th><th>Issued Voucher</th><th>Admin Controls</th></tr></thead><tbody id="seatTbl">${seatRows(r)}</tbody></table></div>
+    <h3 class="adm-sub"><span>${esc(r.name)} &middot; Issued Vouchers &amp; Bookings Ledger (${restTokens.length})</span></h3>
+    <div class="tbl-wrap"><table class="tbl" style="min-width:920px"><thead><tr><th>Voucher Code</th><th>Customer</th><th>Assigned 3D Seat / Branch</th><th>Discount &amp; Bank</th><th>Pre-Order</th><th>Actions</th></tr></thead><tbody id="voucherTbl">${voucherLedgerRows(r)}</tbody></table></div>`
   );
 }
 
@@ -1709,6 +1906,7 @@ function renderAdmin(): void {
   const renderers: Record<AdminTab, () => string> = {
     overview: adOverview,
     restaurants: adRestaurants,
+    seating: adSeating,
     discounts: adDiscounts,
     reviews: adReviews,
     users: adUsers,
@@ -1736,12 +1934,15 @@ ACTIONS.adLogout = () => {
 };
 
 ACTIONS.adReset = async () => {
-  if (await confirmDialog('Reset everything (restaurants, deals, reviews, tokens) back to the demo data?', 'Reset')) {
+  if (await confirmDialog('Reset everything (restaurants, deals, reviews, tokens, 3D seats) back to the demo data?', 'Reset')) {
     setState(seed());
     save();
     setMine([]);
     UI.deal = { restId: '', branchId: '', persons: 4, pick: null, tokenId: null };
     AD.discRest = S.restaurants[0]?.id || '';
+    AD.seatRest = S.restaurants[0]?.id || '';
+    AD.seatZone = 'all';
+    AD.seatQ = '';
     renderAdmin();
     toast('Demo data restored.');
   }
@@ -1811,7 +2012,10 @@ ACTIONS.adResDel = async (_t, [id]) => {
     S.restaurants = S.restaurants.filter((x) => x.id !== id);
     S.deals = S.deals.filter((d) => d.restId !== id);
     S.reviews = S.reviews.filter((v) => v.restId !== id);
+    S.tokens = S.tokens.filter((t) => t.restId !== id);
+    if (S.seatConfig) delete S.seatConfig[id];
     if (AD.discRest === id) AD.discRest = S.restaurants[0]?.id || '';
+    if (AD.seatRest === id) AD.seatRest = S.restaurants[0]?.id || '';
     save();
     renderAdmin();
     toast('Restaurant deleted.');
@@ -2217,6 +2421,392 @@ ACTIONS.adTokToggle = (_t, [id]) => {
     save();
     renderAdmin();
   }
+};
+
+/* ---------- Admin 3D Seating, Bar Seats & Voucher Controls ---------- */
+function openSeatModal(restId: string, tableId: number, defaultBook = false): void {
+  const r = RS(restId);
+  if (!r) return;
+  const bp = getWalkTableBlueprint(r).find((x) => x.id === tableId);
+  if (!bp) return;
+  const eff = getEffectiveWalkTable(r, bp);
+  const b = eff.activeBooking;
+  const isBar = bp.z === 'bar';
+  const maxCap = isBar ? 4 : 8;
+  const statusVal: WalkSeatStatus = eff.override?.status || 'default';
+  const bankPool = [...new Set([...BANKS, ...allBankNames(), 'Website Exclusive', 'Walk-in Guest', b?.bank || ''].filter(Boolean))];
+  const assignChecked = Boolean(b || defaultBook);
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const m = openModal({
+    title: `${isBar ? 'Bar Spot' : 'Table'} ${bp.id} · ${walkZoneLabel(r, bp.z)}`,
+    eyebrow: `${r.name} · 3D Seat & Voucher Control`,
+    wide: true,
+    body: `
+    <form data-form="seatBooking" data-rest="${esc(r.id)}" data-tid="${bp.id}" novalidate>
+      <div class="form-grid">
+        <div class="field"><label for="sb-st">3D Floor Availability</label>
+          <select id="sb-st" name="status" class="select">
+            <option value="default" ${statusVal === 'default' ? 'selected' : ''}>Auto (${bp.defaultFree ? 'Free unless booked' : 'Default hold unless freed'})</option>
+            <option value="available" ${statusVal === 'available' ? 'selected' : ''}>Available in 3D (allow user booking)</option>
+            <option value="reserved" ${statusVal === 'reserved' ? 'selected' : ''}>Reserved / Blocked by Admin</option>
+            <option value="removed" ${statusVal === 'removed' ? 'selected' : ''}>Removed / Hidden from 3D</option>
+          </select>
+        </div>
+        <div class="field"><label for="sb-cap">Seat Count (1–${maxCap})</label><input id="sb-cap" name="seats" type="number" min="1" max="${maxCap}" class="input" value="${eff.seats}"></div>
+        <div class="field full"><label for="sb-note">Admin Note (optional)</label><input id="sb-note" name="note" class="input" maxlength="80" value="${esc(eff.override?.note || '')}" placeholder="e.g. VIP corner, reserved for walk-ins"></div>
+        <div class="field full"><div class="checks"><label><input type="checkbox" name="assignBooking" id="sb-assign" ${assignChecked ? 'checked' : ''}><span>${b ? 'Edit Customer Reservation & Issued Voucher' : 'Book this Seat for a Customer & Issue Voucher'}</span></label></div></div>
+      </div>
+      <div id="sb-book-fields" style="margin-top:1rem;${assignChecked ? '' : 'display:none'}">
+        <div class="form-grid">
+          <div class="field"><label for="sb-br">Branch</label><select id="sb-br" name="branchId" class="select">${r.branches.map((br) => `<option value="${br.id}" ${(b?.branchId || r.branches[0]?.id) === br.id ? 'selected' : ''}>${esc(br.name)}</option>`).join('')}</select></div>
+          <div class="field"><label for="sb-gn">Customer Name</label><input id="sb-gn" name="guestName" class="input" maxlength="60" value="${esc(b?.name || '')}" placeholder="Guest full name"></div>
+          <div class="field"><label for="sb-ph">Phone Number</label><input id="sb-ph" name="phone" class="input" maxlength="30" value="${esc(b?.phone || '')}" placeholder="+92 300 ..."></div>
+          <div class="field"><label for="sb-ps">Guests / Persons</label><input id="sb-ps" name="persons" type="number" min="1" max="${maxCap}" class="input" value="${b?.persons || Math.min(isBar ? 2 : eff.seats, eff.seats)}"></div>
+          <div class="field"><label for="sb-sn">Seat Numbers (comma separated)</label><input id="sb-sn" name="seatNums" class="input" value="${esc(b?.seatNumbers?.join(', ') || '1')}" placeholder="1, 2"></div>
+          <div class="field"><label for="sb-dt">Visit Date</label><input id="sb-dt" name="visitDate" type="date" class="input" value="${esc(b?.visitDate || todayStr)}"></div>
+          <div class="field"><label for="sb-tm">Visit Time</label><input id="sb-tm" name="visitTime" class="input" maxlength="20" value="${esc(b?.visitTime || '08:00 PM')}"></div>
+          <div class="field"><label for="sb-bk">Bank / Voucher Source</label><select id="sb-bk" name="bank" class="select">${bankPool.map((bk) => `<option value="${esc(bk)}" ${(b?.bank || bankPool[0]) === bk ? 'selected' : ''}>${esc(bk)}</option>`).join('')}</select></div>
+          <div class="field"><label for="sb-pc">Discount %</label><input id="sb-pc" name="pct" type="number" min="0" max="90" class="input" value="${b ? b.pct : 20}"></div>
+          <div class="field"><label for="sb-dl">Deal / Voucher Label</label><input id="sb-dl" name="dealTitle" class="input" maxlength="60" value="${esc(b?.dealTitle || 'Admin Confirmed Table Voucher')}"></div>
+          <div class="field"><label for="sb-cd">Voucher Code</label><input id="sb-cd" name="code" class="input" maxlength="24" value="${esc(b?.code || makeCode())}"></div>
+          <div class="field"><label for="sb-ts">Voucher Status</label><select id="sb-ts" name="tokStatus" class="select"><option value="active" ${(b?.status || 'active') === 'active' ? 'selected' : ''}>Active (Valid)</option><option value="redeemed" ${b?.status === 'redeemed' ? 'selected' : ''}>Redeemed</option></select></div>
+        </div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn" data-close-modal>Cancel</button><button class="btn btn-primary" type="submit">${icon('check', 18)} Save 3D Seat &amp; Voucher</button></div>
+    </form>`,
+  });
+
+  const chk = $<HTMLInputElement>('#sb-assign', m);
+  const box = $<HTMLElement>('#sb-book-fields', m);
+  if (chk && box) {
+    chk.onchange = () => {
+      box.style.display = chk.checked ? '' : 'none';
+    };
+  }
+}
+
+function openTokenModal(tokId: string): void {
+  const t = S.tokens.find((x) => x.id === tokId);
+  const r = t ? RS(t.restId) : undefined;
+  if (!t || !r) return;
+  const bps = getWalkTableBlueprint(r);
+  const bankPool = [...new Set([...BANKS, ...allBankNames(), 'Website Exclusive', 'Walk-in Guest', t.bank].filter(Boolean))];
+  openModal({
+    title: `Edit Voucher ${t.code}`,
+    eyebrow: `${r.name} · Guest & Seat Assignment`,
+    wide: true,
+    body: `
+    <form data-form="tokenEdit" data-id="${esc(t.id)}" novalidate>
+      <div class="form-grid">
+        <div class="field"><label for="tk-gn">Customer Name</label><input id="tk-gn" name="name" class="input" value="${esc(t.name)}" maxlength="60"></div>
+        <div class="field"><label for="tk-ph">Phone Number</label><input id="tk-ph" name="phone" class="input" value="${esc(t.phone || '')}" maxlength="30"></div>
+        <div class="field"><label for="tk-br">Branch</label><select id="tk-br" name="branchId" class="select">${r.branches.map((br) => `<option value="${br.id}" ${t.branchId === br.id ? 'selected' : ''}>${esc(br.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="tk-tb">Assigned 3D Table / Bar Spot</label><select id="tk-tb" name="tableId" class="select"><option value="">No table assigned</option>${bps.map((bp) => `<option value="${bp.id}" ${t.tableId === bp.id ? 'selected' : ''}>${bp.z === 'bar' ? `Bar Spot ${bp.id}` : `Table ${bp.id}`} · ${esc(walkZoneLabel(r, bp.z))} (${bp.s} seats)</option>`).join('')}</select></div>
+        <div class="field"><label for="tk-ps">Guests / Persons</label><input id="tk-ps" name="persons" type="number" min="1" max="50" class="input" value="${t.persons}"></div>
+        <div class="field"><label for="tk-sn">Seat Numbers</label><input id="tk-sn" name="seatNums" class="input" value="${esc(t.seatNumbers?.join(', ') || '')}" placeholder="1, 2"></div>
+        <div class="field"><label for="tk-dt">Visit Date</label><input id="tk-dt" name="visitDate" type="date" class="input" value="${esc(t.visitDate || '')}"></div>
+        <div class="field"><label for="tk-tm">Visit Time</label><input id="tk-tm" name="visitTime" class="input" value="${esc(t.visitTime || '')}" placeholder="08:00 PM"></div>
+        <div class="field"><label for="tk-bk">Bank / Discount Source</label><select id="tk-bk" name="bank" class="select">${bankPool.map((bk) => `<option value="${esc(bk)}" ${t.bank === bk ? 'selected' : ''}>${esc(bk)}</option>`).join('')}</select></div>
+        <div class="field"><label for="tk-pc">Discount %</label><input id="tk-pc" name="pct" type="number" min="0" max="90" class="input" value="${t.pct}"></div>
+        <div class="field"><label for="tk-dl">Deal / Voucher Title</label><input id="tk-dl" name="dealTitle" class="input" value="${esc(t.dealTitle)}" maxlength="60"></div>
+        <div class="field"><label for="tk-cd">Voucher Code</label><input id="tk-cd" name="code" class="input" value="${esc(t.code)}" maxlength="24"></div>
+        <div class="field"><label for="tk-st">Status</label><select id="tk-st" name="status" class="select"><option value="active" ${t.status === 'active' ? 'selected' : ''}>Active (Valid)</option><option value="redeemed" ${t.status === 'redeemed' ? 'selected' : ''}>Redeemed</option></select></div>
+      </div>
+      <div class="modal-foot"><button type="button" class="btn" data-close-modal>Cancel</button><button class="btn btn-primary" type="submit">${icon('check', 18)} Save Voucher</button></div>
+    </form>`,
+  });
+}
+
+BIND.adSeatRest = (el) => {
+  AD.seatRest = (el as HTMLSelectElement).value;
+  AD.seatZone = 'all';
+  renderAdmin();
+};
+BIND.adSeatZone = (el) => {
+  AD.seatZone = (el as HTMLSelectElement).value as 'all' | WalkZoneKey;
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  const tb = $('#seatTbl');
+  if (r && tb) tb.innerHTML = seatRows(r);
+};
+BIND.adSeatQ = (el) => {
+  AD.seatQ = (el as HTMLInputElement).value;
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  const tb = $('#seatTbl');
+  const vt = $('#voucherTbl');
+  if (r && tb) tb.innerHTML = seatRows(r);
+  if (r && vt) vt.innerHTML = voucherLedgerRows(r);
+};
+
+ACTIONS.adSeatCap = (_t, [idStr, deltaStr]) => {
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  if (!r) return;
+  const tableId = Number(idStr);
+  const bp = getWalkTableBlueprint(r).find((x) => x.id === tableId);
+  if (!bp) return;
+  const eff = getEffectiveWalkTable(r, bp);
+  const maxCap = bp.z === 'bar' ? 4 : 8;
+  const nextSeats = clamp(eff.seats + Number(deltaStr), 1, maxCap);
+  setSeatOverride(r.id, tableId, { seats: nextSeats });
+  save();
+  renderAdmin();
+};
+
+ACTIONS.adSeatStatus = (_t, [idStr, nextStatus]) => {
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  if (!r) return;
+  const tableId = Number(idStr);
+  setSeatOverride(r.id, tableId, { status: nextStatus as WalkSeatStatus });
+  save();
+  renderAdmin();
+  toast(
+    nextStatus === 'removed'
+      ? `Removed ${tableId} from 3D floor.`
+      : nextStatus === 'reserved'
+        ? `Held ${tableId} as Reserved in 3D.`
+        : `Restored ${tableId} to 3D floor.`
+  );
+};
+
+ACTIONS.adSeatFree = (_t, [idStr]) => {
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  if (!r) return;
+  const tableId = Number(idStr);
+  releaseTableBooking(r.id, tableId, false);
+  save();
+  renderAdmin();
+  toast('Seat freed & available in Walk-3D.');
+};
+
+ACTIONS.adSeatModal = (_t, [idStr, mode]) => {
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  if (!r) return;
+  openSeatModal(r.id, Number(idStr), mode === 'book');
+};
+
+ACTIONS.adSeatRestoreAll = () => {
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  if (!r) return;
+  getWalkTableBlueprint(r).forEach((bp) => {
+    const eff = getEffectiveWalkTable(r, bp);
+    if (eff.removed) setSeatOverride(r.id, bp.id, { status: 'default' });
+  });
+  save();
+  renderAdmin();
+  toast('All removed 3D tables and bar spots restored.');
+};
+
+ACTIONS.adSeatOpenWalk = (t, [restId]) => {
+  closeAdmin();
+  ACTIONS.walk3d(t, [restId], new Event('click'));
+};
+
+ACTIONS.adTokEdit = (_t, [id]) => openTokenModal(id);
+
+ACTIONS.adTokDel = async (_t, [id]) => {
+  const tok = S.tokens.find((x) => x.id === id);
+  if (!tok) return;
+  if (await confirmDialog(`Revoke voucher ${tok.code} for ${tok.name}? Any linked 3D seat will become free.`)) {
+    if (tok.tableId) {
+      releaseTableBooking(tok.restId, tok.tableId, false);
+    }
+    S.tokens = S.tokens.filter((x) => x.id !== id);
+    save();
+    renderAdmin();
+    toast('Voucher revoked.');
+  }
+};
+
+FORMS.seatBooking = (form) => {
+  clearErrs(form);
+  const r = RS(form.dataset.rest || '');
+  const tableId = Number(form.dataset.tid || '0');
+  const bp = r ? getWalkTableBlueprint(r).find((x) => x.id === tableId) : undefined;
+  if (!r || !bp) return;
+
+  const isBar = bp.z === 'bar';
+  const maxCap = isBar ? 4 : 8;
+  const fStatus = selectField(form, 'status');
+  const fSeats = field(form, 'seats');
+  const fNote = field(form, 'note');
+  const fAssign = field(form, 'assignBooking');
+  const seats = parseInt(fSeats.value, 10);
+  if (!(seats >= 1 && seats <= maxCap)) {
+    fieldErr(fSeats, `Enter between 1 and ${maxCap} seats.`);
+    return;
+  }
+
+  let status = fStatus.value as WalkSeatStatus;
+  const note = fNote.value.trim();
+
+  if (fAssign.checked) {
+    let ok = true;
+    const fName = field(form, 'guestName');
+    const fPersons = field(form, 'persons');
+    const fPct = field(form, 'pct');
+    const fCode = field(form, 'code');
+    const guestName = fName.value.trim();
+    const persons = parseInt(fPersons.value, 10);
+    const pct = parseInt(fPct.value, 10);
+    const code = fCode.value.trim().toUpperCase();
+
+    if (guestName.length < 2) {
+      fieldErr(fName, 'Enter customer name.');
+      ok = false;
+    }
+    if (!(persons >= 1 && persons <= maxCap)) {
+      fieldErr(fPersons, `Enter 1–${maxCap} guests.`);
+      ok = false;
+    }
+    if (!(pct >= 0 && pct <= 90)) {
+      fieldErr(fPct, 'Enter discount 0–90%.');
+      ok = false;
+    }
+    if (!code) {
+      fieldErr(fCode, 'Enter voucher code.');
+      ok = false;
+    }
+    if (!ok) return;
+
+    const branchId = selectField(form, 'branchId').value;
+    const br = r.branches.find((b) => b.id === branchId) || r.branches[0];
+    const seatNums = field(form, 'seatNums')
+      .value.split(',')
+      .map((x) => parseInt(x.trim(), 10))
+      .filter((n) => n >= 1 && n <= seats);
+    const finalSeats = seatNums.length ? [...new Set(seatNums)].sort((a, b) => a - b) : Array.from({ length: Math.min(persons, seats) }, (_, i) => i + 1);
+    const spotTitle = `${walkZoneLabel(r, bp.z)} · ${isBar ? `Bar Spot ${bp.id}` : `Table ${bp.id}`} · ${finalSeats.map((n) => `Seat ${pad(n)}`).join(', ')}`;
+    const existing = getEffectiveWalkTable(r, bp).activeBooking;
+    const now = Date.now();
+
+    const patch: Partial<TokenRecord> = {
+      code,
+      restId: r.id,
+      restName: r.name,
+      branchId: br?.id || branchId,
+      branchName: br?.name || '',
+      persons,
+      pct,
+      bank: selectField(form, 'bank').value,
+      name: guestName,
+      phone: field(form, 'phone').value.trim(),
+      visitDate: field(form, 'visitDate').value,
+      visitTime: field(form, 'visitTime').value.trim(),
+      dealTitle: field(form, 'dealTitle').value.trim() || 'Admin Confirmed Table Voucher',
+      status: selectField(form, 'tokStatus').value as 'active' | 'redeemed',
+      tableId: bp.id,
+      zone: bp.z,
+      seatNumbers: finalSeats,
+      seating: spotTitle,
+      source: 'walk3d',
+      cardMask: existing?.cardMask || `ADMIN · ${code.slice(-4)}`,
+    };
+
+    if (existing) {
+      Object.assign(existing, patch);
+    } else {
+      S.tokens.unshift({
+        id: uid(),
+        dealId: 'admin_seat',
+        issuedAt: now,
+        expiresAt: now + TOKEN_DAYS * 86400000,
+        ...(patch as Omit<TokenRecord, 'id' | 'dealId' | 'issuedAt' | 'expiresAt'>),
+      });
+    }
+    if (status === 'available') status = 'default';
+  } else {
+    S.tokens.forEach((t) => {
+      if (t.restId === r.id && t.tableId === bp.id) delete t.tableId;
+    });
+  }
+
+  setSeatOverride(r.id, tableId, { status, seats, note });
+  if (!save()) return;
+  closeModal();
+  renderAdmin();
+  toast(`${isBar ? 'Bar Spot' : 'Table'} ${bp.id} updated.`);
+};
+
+FORMS.tokenEdit = (form) => {
+  clearErrs(form);
+  const tok = S.tokens.find((x) => x.id === form.dataset.id);
+  const r = tok ? RS(tok.restId) : undefined;
+  if (!tok || !r) return;
+
+  let ok = true;
+  const fName = field(form, 'name');
+  const fPersons = field(form, 'persons');
+  const fPct = field(form, 'pct');
+  const fCode = field(form, 'code');
+  const name = fName.value.trim();
+  const persons = parseInt(fPersons.value, 10);
+  const pct = parseInt(fPct.value, 10);
+  const code = fCode.value.trim().toUpperCase();
+
+  if (name.length < 2) {
+    fieldErr(fName, 'Enter customer name.');
+    ok = false;
+  }
+  if (!(persons >= 1 && persons <= 50)) {
+    fieldErr(fPersons, 'Enter valid guest count.');
+    ok = false;
+  }
+  if (!(pct >= 0 && pct <= 90)) {
+    fieldErr(fPct, 'Enter discount 0–90%.');
+    ok = false;
+  }
+  if (!code) {
+    fieldErr(fCode, 'Enter voucher code.');
+    ok = false;
+  }
+  if (!ok) return;
+
+  const branchId = selectField(form, 'branchId').value;
+  const br = r.branches.find((b) => b.id === branchId) || r.branches[0];
+  const rawTid = selectField(form, 'tableId').value;
+  const newTid = rawTid ? Number(rawTid) : undefined;
+  const prevTid = tok.tableId;
+
+  tok.name = name;
+  tok.phone = field(form, 'phone').value.trim();
+  tok.branchId = br?.id || branchId;
+  tok.branchName = br?.name || tok.branchName;
+  tok.persons = persons;
+  tok.pct = pct;
+  tok.bank = selectField(form, 'bank').value;
+  tok.dealTitle = field(form, 'dealTitle').value.trim() || tok.dealTitle;
+  tok.code = code;
+  tok.status = selectField(form, 'status').value as 'active' | 'redeemed';
+  tok.visitDate = field(form, 'visitDate').value;
+  tok.visitTime = field(form, 'visitTime').value.trim();
+
+  const parsedSeats = field(form, 'seatNums')
+    .value.split(',')
+    .map((x) => parseInt(x.trim(), 10))
+    .filter((n) => n >= 1 && n <= 8);
+  tok.seatNumbers = parsedSeats.length ? parsedSeats : tok.seatNumbers;
+
+  if (newTid) {
+    const bp = getWalkTableBlueprint(r).find((x) => x.id === newTid);
+    tok.tableId = newTid;
+    if (bp) {
+      tok.zone = bp.z;
+      const seatLabel = (tok.seatNumbers?.length ? tok.seatNumbers : [1]).map((n) => `Seat ${pad(n)}`).join(', ');
+      tok.seating = `${walkZoneLabel(r, bp.z)} · ${bp.z === 'bar' ? `Bar Spot ${bp.id}` : `Table ${bp.id}`} · ${seatLabel}`;
+      setSeatOverride(r.id, bp.id, { status: 'default' });
+    }
+  } else {
+    delete tok.tableId;
+    delete tok.zone;
+  }
+  if (prevTid && prevTid !== newTid) {
+    setSeatOverride(r.id, prevTid, { status: 'available' });
+  }
+
+  if (!save()) return;
+  closeModal();
+  renderAdmin();
+  toast(`Voucher ${tok.code} updated.`);
 };
 
 /* =====================================================================

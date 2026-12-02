@@ -6,27 +6,34 @@ import {
   BANKS,
   RS,
   TOKEN_DAYS,
+  LS_KEY,
   allDiscs,
   barcodeSVG,
   drawTokenCanvas,
   esc,
   fmt,
+  getEffectiveWalkTable,
   getMine,
+  getWalkTableBlueprint,
   getWalkVoucherQuote,
   isSoftwareGl,
   makeCode,
   matchDeals,
   menu3d,
   pad,
+  reloadState,
   save as saveAppState,
   setMine,
+  setSeatOverride,
   theme3d,
   uid,
   type Branch,
   type Restaurant,
   type TokenMenuItem,
   type TokenRecord,
+  type WalkTableBlueprint,
   type WalkTheme,
+  type WalkZoneKey,
 } from './data';
 
 interface WalkTable {
@@ -36,6 +43,8 @@ interface WalkTable {
   zz: number;
   s: number;
   b: boolean;
+  removed?: boolean;
+  bp?: WalkTableBlueprint;
   y?: number;
   baseY?: number;
   g?: THREE.Group;
@@ -47,7 +56,7 @@ interface WalkTable {
   lab?: THREE.Sprite;
 }
 
-type ZoneKey = 'window' | 'dining' | 'lounge' | 'bar' | 'terrace' | 'cabana' | 'roof';
+type ZoneKey = WalkZoneKey;
 type MoodKey = 'day' | 'sunset' | 'night';
 
 interface ZoneMeta {
@@ -900,14 +909,7 @@ function mountDiningRoom(
   bx(bistro ? 9.8 : 11, 0.05, 0.3, brass, barX, 1.62, -6.8);
   bx(parlour ? 12.4 : bistro ? 10.2 : 14.4, 0.02, 0.04, glow, barX, parlour || bistro ? 2.26 : 2.48, -6.72);
   bx(parlour ? 12.4 : bistro ? 10.2 : 14.4, 0.02, 0.04, glow, barX, parlour || bistro ? 2.96 : 3.08, -6.72);
-  const barStoolXs = bistro
-    ? [-3.8, -1.4, 1.0, 3.4, -2.6, -0.2, 2.2]
-    : Array.from({ length: 9 }, (_, i) => -5.2 + i * 1.3);
-  for (const x of barStoolXs) {
-    cy(0.22, 0.22, 0.06, vel, x, 0.78, -4.55);
-    cy(0.24, 0.24, 0.02, bistro ? M('#1c1d1f', 0.4, 0.6) : brass, x, 0.74, -4.55, sc, 14);
-    cy(0.03, 0.03, 0.76, bistro ? M('#1c1d1f', 0.4, 0.6) : brass, x, 0.38, -4.55, sc, 8);
-  }
+  // Bookable interactive bar counter stools are created per Bar table inside the TB loop.
 
   // Banquette seating with velvet bolsters & gallery picture lamps over art
   bx(parlour || bistro ? 6.8 : 8, 0.45, 0.6, rust, parlour || bistro ? -14.1 : -13.5, 0.28, -6.6);
@@ -3425,75 +3427,22 @@ function mountDiningRoom(
   sun.shadow.bias = -0.0006;
   sc.add(sun, sun.target);
 
-  // Tables layout
-  const TB: WalkTable[] = [];
-  let tId = 21;
-  const add = (z: ZoneKey, x: number, zz: number, s: number, f: boolean, y?: number, baseY = 0) =>
-    TB.push({ id: tId++, z, x, zz, s, b: !f, y, baseY });
-
-  [-12.25, -8.75, -5.25, -1.75, 1.75, 5.25].forEach((x, i) =>
-    add('window', x, 5.2, 2 + (i % 2) * 2, [0, 3, 4].includes(i))
-  );
-  if (seaside) {
-    // Kolachi Do Darya Main Family Pavilion & Dining Hall (couples, 4-seat, 6-seat & 8-seat family tables)
-    [
-      [-13.8, 1.8, 4, false],
-      [-9.2, 0.3, 8, true],
-      [-4.6, 1.8, 4, true],
-      [-1.4, -0.6, 6, true],
-      [2.6, 1.8, 4, false],
-      [5.8, 0.2, 4, true],
-      [-13.8, -1.5, 2, true],
-      [-4.6, -1.6, 4, false],
-      [2.6, -1.6, 2, true],
-    ].forEach(([x, zz, s, f]) => add('dining', x as number, zz as number, s as number, f as boolean));
-  } else if (bistro) {
-    // Xander's Contemporary Bistro: 8-seat Communal Social Timber Table, 6-seat Group Table, 4-tops & 2-tops with open sightlines
-    [
-      [-6.8, 0.4, 8, true],
-      [1.8, 1.6, 6, true],
-      [-12.2, 1.8, 4, false],
-      [-12.2, -1.6, 4, true],
-      [-1.8, -1.6, 4, true],
-      [4.8, -1.2, 4, false],
-      [-7.2, -2.0, 2, true],
-      [-2.0, 2.0, 2, false],
-      [5.0, 2.2, 2, true],
-    ].forEach(([x, zz, s, f]) => add('dining', x as number, zz as number, s as number, f as boolean));
-  } else {
-    [1.8, -1.5].forEach((z, r) =>
-      [-13.75, -11, -8.25, -5.5, -2.75, 0, 2.75, 5.5].forEach((x, i) =>
-        add('dining', x, z, (i + r) % 3 ? 4 : 2, (r ? [1, 4, 7] : [2, 6]).includes(i))
-      )
-    );
-  }
-  if (TH.deco === 'parlour') {
-    [-16.2, -12.8].forEach((x, i) => add('lounge', x, -5.1, 4, i === 0));
-  } else if (bistro) {
-    [-15.8, -13.1, -10.4].forEach((x, i) => add('lounge', x, -5.2, 4, i !== 1));
-  } else {
-    [-16, -13.5, -11].forEach((x, i) => add('lounge', x, -5.2, 4, i !== 1));
-  }
-  (bistro ? [-3.8, -1.4, 1.0, 3.4] : [-3.9, -1.3, 1.3, 3.9]).forEach((x) => add('bar', x, -4.55, 2, false));
-  if (seaside) {
-    // Sea-Facing Tiered Terrace Deck (y = 0.34, open horizon sightlines + 2..6 guest sea-breeze seating)
-    [
-      [-9.6, 19.6, 4, true],
-      [-5.6, 19.6, 6, true],
-      [-2.0, 19.6, 2, false],
-      [2.0, 19.6, 4, true],
-      [5.6, 19.6, 6, true],
-      [9.6, 19.6, 2, true],
-    ].forEach(([x, zz, s, f]) => add('terrace', x as number, zz as number, s as number, f as boolean, undefined, 0.34));
-    // Over-Water Pier Cabanas (y = 0.14, up to 8 guests per cabana framing the central sunset promenade)
-    add('cabana', -6.8, 27.6, 8, true, undefined, 0.14);
-    add('cabana', 6.8, 27.6, 6, true, undefined, 0.14);
-  } else {
-    [-7.5, -4.5, -1.5, 1.5, 4.5, 7.5].forEach((x, i) =>
-      add('terrace', x, 10.2, i % 2 ? 4 : 2, i === 1 || i === 4)
-    );
-    [-5.5, 5.5].forEach((x) => add('cabana', x, 22, 6, true));
-  }
+  // Tables & Bar Counter Seats layout (synchronized with shared Admin blueprint & bookings)
+  const TB: WalkTable[] = getWalkTableBlueprint(restaurant).map((bp) => {
+    const eff = getEffectiveWalkTable(restaurant, bp);
+    return {
+      id: bp.id,
+      z: bp.z,
+      x: bp.x,
+      zz: bp.zz,
+      s: eff.seats,
+      b: eff.isBooked,
+      removed: eff.removed,
+      bp,
+      y: bp.y,
+      baseY: bp.baseY,
+    };
+  });
 
   // Indoor & Outdoor Rooftop Stairs + Rooftop Deck
   const _S0 = sc.children.length;
@@ -3653,16 +3602,6 @@ function mountDiningRoom(
     ].forEach((p) => {
       palm2(p[0], p[1], 3, 0.6, 5.82);
     });
-    [-14, -11, -8, -5, -2, 1, 4, 7].forEach((x, i) =>
-      add('roof', x, 3.8, i % 2 ? 4 : 2, [1, 2, 5, 6].includes(i), 1)
-    );
-    [
-      [-12, -3],
-      [-9, -3],
-      [-6, -3],
-      [5.5, -2.4],
-      [8.4, -2.4],
-    ].forEach((p, i) => add('roof', p[0], p[1], i % 2 ? 2 : 4, [0, 3].includes(i), 1));
   }
 
   // Outside stairs to rooftop
@@ -4012,13 +3951,13 @@ function mountDiningRoom(
     emissiveIntensity: 0.3,
   });
   const bmc = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.34, 0.02), bmM);
-  bmc.position.set(1.15, gy + 0.18, -5.0);
+  bmc.position.set(0.2, gy + 0.18, -5.5);
   bmc.rotation.set(-0.2, 0, 0);
   bmc.userData.bar = 1;
   sc.add(bmc);
   occ.push(bmc);
-  const bh = new THREE.Mesh(new THREE.BoxGeometry(12.4, 2.4, 2.1), new THREE.MeshBasicMaterial({ visible: false }));
-  bh.position.set(0, 1.2, -5.85);
+  const bh = new THREE.Mesh(new THREE.BoxGeometry(12.4, 2.4, 1.85), new THREE.MeshBasicMaterial({ visible: false }));
+  bh.position.set(0, 1.2, -6.02);
   bh.userData.bar = 1;
   sc.add(bh);
   occ.push(bh);
@@ -4611,6 +4550,78 @@ function mountDiningRoom(
         c.add(sRing);
         t.seatRings!.push(sRing);
       });
+    } else {
+      // Bookable Interactive Bar Counter Stools & Counter Settings
+      t.chairs = [];
+      t.seatRings = [];
+      const stoolCount = Math.max(1, Math.min(4, t.s || 2));
+      const stoolSpan = stoolCount === 1 ? 0 : stoolCount === 2 ? 0.96 : 0.72;
+      const legMat = bistro ? M('#1c1d1f', 0.4, 0.6) : brass;
+      for (let k = 0; k < stoolCount; k++) {
+        const sx = (k - (stoolCount - 1) / 2) * stoolSpan;
+        const c = new THREE.Group();
+        c.position.set(sx, 0, 0);
+        c.rotation.y = 0; // Face -Z toward bar counter
+        c.userData.seat = k + 1;
+        g.add(c);
+        t.chairs.push(c);
+
+        // Tall Bar Stool Pedestal, Footrest & Velvet Cushion
+        cy(0.22, 0.25, 0.03, legMat, 0, 0.015, 0, c, 14);
+        cy(0.035, 0.04, 0.75, legMat, 0, 0.39, 0, c, 10);
+        const footRing = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.016, 6, 16), legMat);
+        footRing.rotation.x = Math.PI / 2;
+        footRing.position.set(0, 0.26, 0);
+        c.add(footRing);
+        cy(0.23, 0.23, 0.025, legMat, 0, 0.74, 0, c, 16);
+        cy(0.22, 0.22, 0.065, vel, 0, 0.785, 0, c, 16);
+        bx(0.32, 0.14, 0.045, cane, 0, 0.9, 0.19, c);
+        bx(0.34, 0.04, 0.055, wood, 0, 0.98, 0.19, c);
+
+        // Coaster & Chilled Bar Glass on counter top in front of stool
+        cy(0.075, 0.075, 0.012, brass, sx, 1.175, -0.52, g, 12);
+        cy(0.038, 0.028, 0.13, glB, sx, 1.245, -0.52, g, 10);
+
+        // Floor selection ring around bar stool
+        const sRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.28, 0.36, 20),
+          new THREE.MeshBasicMaterial({
+            color: '#ffd27a',
+            transparent: true,
+            opacity: 0.92,
+            side: THREE.DoubleSide,
+            toneMapped: false,
+          })
+        );
+        sRing.rotation.x = -Math.PI / 2;
+        sRing.position.y = 0.035;
+        sRing.visible = false;
+        c.add(sRing);
+        t.seatRings.push(sRing);
+      }
+
+      // Clickable Bar Menu Card & Reserved Plaque right on the front bar counter ledge
+      const mc = new THREE.Mesh(
+        new THREE.BoxGeometry(0.26, 0.34, 0.02),
+        new THREE.MeshStandardMaterial({ map: cardT, roughness: 0.6, emissive: '#c9a05a', emissiveIntensity: 0.2 })
+      );
+      mc.position.set(-0.22, 1.32, -0.38);
+      mc.rotation.set(-0.22, 0.35, 0);
+      mc.userData.t = t;
+      mc.userData.menu = 1;
+      g.add(mc);
+      pick.push(mc);
+      t.card = mc;
+
+      const resPlaque = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.12, 0.03),
+        new THREE.MeshStandardMaterial({ map: resTagT, roughness: 0.3, metalness: 0.35 })
+      );
+      resPlaque.position.set(0.24, 1.24, -0.36);
+      resPlaque.rotation.set(-0.22, -0.25, 0);
+      resPlaque.visible = t.b;
+      g.add(resPlaque);
+      t.reservedTag = resPlaque;
     }
 
     const rg = new THREE.Mesh(
@@ -4620,6 +4631,7 @@ function mountDiningRoom(
     rg.rotation.x = -Math.PI / 2;
     rg.position.y = 0.03;
     if (isLong) rg.scale.set(tblW * 0.62, 1.15, 1);
+    else if (bar) rg.scale.set(0.92, 0.48, 1);
     g.add(rg);
     t.ring = rg;
 
@@ -4632,10 +4644,14 @@ function mountDiningRoom(
     }
 
     const hitMesh = new THREE.Mesh(
-      isLong ? new THREE.BoxGeometry(tblW, 1.15, tblD + 0.2) : new THREE.CylinderGeometry(0.65, 0.65, 1.15, 12),
+      isLong
+        ? new THREE.BoxGeometry(tblW, 1.15, tblD + 0.2)
+        : bar
+          ? new THREE.BoxGeometry(1.85, 1.15, 0.95)
+          : new THREE.CylinderGeometry(0.65, 0.65, 1.15, 12),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    hitMesh.position.y = 0.55;
+    hitMesh.position.set(0, 0.55, bar ? -0.1 : 0);
     hitMesh.userData.t = t;
     g.add(hitMesh);
     pick.push(hitMesh);
@@ -4697,8 +4713,28 @@ function mountDiningRoom(
     fk.instanceMatrix.needsUpdate = kn.instanceMatrix.needsUpdate = true;
   }
 
-  const st = (t: WalkTable) => (t.b ? 'booked' : t.s < S.g ? 'small' : 'free');
-  const COL = { free: '#e6b96e', booked: '#d0705a', small: '#8c8579' } as const;
+  const syncWalkTables = () => {
+    TB.forEach((t) => {
+      if (!t.bp) return;
+      const eff = getEffectiveWalkTable(restaurant, t.bp);
+      t.b = eff.isBooked;
+      t.s = eff.seats;
+      t.removed = eff.removed;
+      if (t.g) t.g.visible = !t.removed;
+      if (t.chairs) {
+        t.chairs.forEach((c, idx) => {
+          c.visible = !t.removed && idx < t.s;
+        });
+      }
+      if (t.reservedTag) {
+        t.reservedTag.visible = !t.removed && t.b;
+      }
+    });
+  };
+  syncWalkTables();
+
+  const st = (t: WalkTable) => (t.removed ? 'removed' : t.b ? 'booked' : t.s < S.g ? 'small' : 'free');
+  const COL = { free: '#e6b96e', booked: '#d0705a', small: '#8c8579', removed: '#55504a' } as const;
 
   // Mood presets
   const MD: Record<
@@ -4813,7 +4849,7 @@ function mountDiningRoom(
     R.clippingPlanes = S.plan ? (S.roofPlan ? CL2 : CL1) : CL0;
     if (S.plan) hemi.intensity = Math.max(hemi.intensity, 1.1);
     TB.forEach((t) => {
-      if (t.lab) t.lab.visible = S.plan && Boolean(t.y) === S.roofPlan;
+      if (t.lab) t.lab.visible = !t.removed && S.plan && Boolean(t.y) === S.roofPlan;
     });
   });
 
@@ -4987,6 +5023,7 @@ function mountDiningRoom(
 
   // Paint HUD
   const paint = () => {
+    syncWalkTables();
     const sum = `${dateOf(S.date)} · ${S.time} · ${S.g} guests`;
     $<HTMLElement>('#walkPsub', ov)!.textContent = sum;
     if (S.sel && st(S.sel) !== 'free') S.sel = null;
@@ -4999,14 +5036,14 @@ function mountDiningRoom(
     TB.forEach((t) => {
       if (t.ring) {
         (t.ring.material as THREE.MeshBasicMaterial).color.set(COL[st(t)]);
-        (t.ring.material as THREE.MeshBasicMaterial).opacity = S.zone && S.zone !== t.z ? 0.15 : 0.85;
+        (t.ring.material as THREE.MeshBasicMaterial).opacity = t.removed ? 0 : S.zone && S.zone !== t.z ? 0.15 : 0.85;
       }
       if (t.reservedTag) {
-        t.reservedTag.visible = t.b;
+        t.reservedTag.visible = !t.removed && t.b;
       }
       if (t.seatRings) {
         t.seatRings.forEach((sr, idx) => {
-          sr.visible = Boolean(S.sel === t && S.seats.includes(idx + 1));
+          sr.visible = Boolean(!t.removed && S.sel === t && S.seats.includes(idx + 1));
         });
       }
     });
@@ -5022,19 +5059,19 @@ function mountDiningRoom(
         hasMenu,
         MS.bank
       );
-      $<HTMLElement>('#walkBn', ov)!.innerHTML = `${esc(Zn[S.sel.z].n)} · <b>${quote.pct}% Off Voucher</b><small>Table ${S.sel.id} · ${esc(
-        formatSeats(S.seats)
-      )} · Min ${inr(Zn[S.sel.z].p)} · Click seats in 3D to toggle</small>`;
+      $<HTMLElement>('#walkBn', ov)!.innerHTML = `${esc(Zn[S.sel.z].n)} · <b>${quote.pct}% Off Voucher</b><small>${
+        S.sel.z === 'bar' ? `Bar Spot ${S.sel.id}` : `Table ${S.sel.id}`
+      } · ${esc(formatSeats(S.seats))} · Min ${inr(Zn[S.sel.z].p)} · Click seats in 3D to toggle</small>`;
     }
     const rtBtn = $<HTMLButtonElement>('#walkRt', ov)!;
     rtBtn.style.display = TH.roof ? '' : 'none';
     rtBtn.textContent = S.roofPlan ? 'Show ground floor' : 'Show rooftop';
     $<HTMLElement>('#walkZl', ov)!.innerHTML = ZO.map((k) => {
-      const ts = TB.filter((t) => t.z === k);
+      const ts = TB.filter((t) => t.z === k && !t.removed);
       const f = ts.filter((t) => st(t) === 'free').length;
       return `<li><button type="button" class="walk-zi${S.zone === k ? ' on' : ''}${f ? '' : ' full'}" data-k="${k}" style="--c:${ZC[k]}"><i></i><span><b>${esc(
         Zn[k].n
-      )}</b><small>${f ? `${f} of ${ts.length} free` : 'Fully booked'}</small></span><span>${inr(Zn[k].p)}</span></button></li>`;
+      )}</b><small>${ts.length === 0 ? 'Closed by venue' : f ? `${f} of ${ts.length} free` : 'Fully booked'}</small></span><span>${inr(Zn[k].p)}</span></button></li>`;
     }).join('');
     ZO.forEach((k, i) => {
       chips[i].innerHTML = `<i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${ZC[k]};margin-right:7px"></i>${esc(
@@ -5118,7 +5155,7 @@ function mountDiningRoom(
     S.look = false;
     Object.assign(tg, {
       x: p.x - Math.sin(yaw) * 0.1,
-      y: (t.y ? 5.32 : t.baseY || 0) + (c ? 1.2 : 1.42),
+      y: (t.y ? 5.32 : t.baseY || 0) + (t.z === 'bar' ? 1.44 : c ? 1.2 : 1.42),
       z: p.z - Math.cos(yaw) * 0.1,
       yaw: S.sitYaw,
       pitch: -0.12,
@@ -5244,14 +5281,14 @@ function mountDiningRoom(
           .map(
             (z) =>
               `<button type="button" data-z="${z}" aria-pressed="${MS.zone === z}">${SIDE[z]} · ${
-                TB.filter((x) => x.z === z && st(x) === 'free').length
+                TB.filter((x) => x.z === z && !x.removed && st(x) === 'free').length
               } free</button>`
           )
           .join('')}</div>
         ${
           MS.zone
             ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-top:8px">${TB.filter(
-                (x) => x.z === MS.zone
+                (x) => x.z === MS.zone && !x.removed
               )
                 .map((x) => {
                   const s = st(x);
@@ -5259,7 +5296,7 @@ function mountDiningRoom(
                     t === x ? 'var(--gold)' : 'rgba(230,185,110,0.3)'
                   };background:${t === x ? 'rgba(230,185,110,0.18)' : 'transparent'}" data-t="${x.id}" ${
                     s === 'free' ? '' : 'disabled'
-                  }><b>Table ${x.id}</b><small style="display:block;color:var(--sand)">${
+                  }><b>${x.z === 'bar' ? `Bar ${x.id}` : `Table ${x.id}`}</b><small style="display:block;color:var(--sand)">${
                     s === 'free' ? `${x.s} seats` : s === 'booked' ? 'Booked' : 'Too small'
                   }</small></button>`;
                 })
@@ -5532,8 +5569,17 @@ function mountDiningRoom(
         subtotal: baseEst,
         discountedTotal: finalAfterDisc,
         source: 'walk3d',
+        tableId: t.id,
+        zone: t.z,
+        seatNumbers: [...S.seats],
+        visitDate: dateOf(S.date),
+        visitTime: S.time,
+        phone: MS.phone.trim(),
+        occasion: S.occ,
+        note: MS.note.trim() || undefined,
       };
 
+      setSeatOverride(restaurant.id, t.id, { status: 'default' });
       APP_STATE.tokens.push(tok);
       saveAppState();
       setMine([...getMine(), tok.id]);
@@ -5903,7 +5949,7 @@ function mountDiningRoom(
         (x > -17.7 && x < -14.5 && z >= 6.6 && z < 9.1);
       if (!inRoof) return false;
       for (const t of TB) {
-        if (t.y && Math.abs(x - t.x) < 0.85 && Math.abs(z - t.zz) < 0.85) return false;
+        if (!t.removed && t.y && Math.abs(x - t.x) < 0.85 && Math.abs(z - t.zz) < 0.85) return false;
       }
       return true;
     }
@@ -5949,7 +5995,7 @@ function mountDiningRoom(
     if (seaside && x > -16.8 && x < -10.4 && z > 11.15 && z < 13.3) return false; // Live BBQ & Tandoor hearth
 
     for (const t of TB) {
-      if (t.y || t.z === 'bar') continue;
+      if (t.removed || t.y || t.z === 'bar') continue;
       const hw = t.s >= 8 ? 1.4 : t.s >= 6 ? 1.15 : 0.78;
       const hd = t.s >= 6 ? 0.72 : 0.78;
       if (Math.abs(x - t.x) < hw && Math.abs(z - t.zz) < hd) return false;
@@ -6008,15 +6054,17 @@ function mountDiningRoom(
       tip.classList.remove('on');
       return;
     }
-    const t = hit(e);
+    const rawHit = hit(e);
+    const t = rawHit && !rawHit.removed ? rawHit : null;
     tip.style.left = `${e.clientX - rect.left}px`;
     tip.style.top = `${e.clientY - rect.top}px`;
     if (t) {
+      const tblName = t.z === 'bar' ? `Bar Spot ${t.id}` : `Table ${t.id}`;
       const seatTxt = lastSeat
         ? ` · Seat ${pad(lastSeat)} (${S.sel === t && S.seats.includes(lastSeat) ? 'click to remove' : 'click to select'})`
         : '';
-      tip.textContent = `${lastMC ? 'Menu card · ' : ''}${Zn[t.z].n} · Table ${t.id}${seatTxt} · ${
-        { free: 'Free', booked: 'Booked', small: `Seats ${t.s}, too small` }[st(t)]
+      tip.textContent = `${lastMC ? 'Menu card · ' : ''}${Zn[t.z].n} · ${tblName}${seatTxt} · ${
+        { free: 'Free', booked: 'Booked', small: `Seats ${t.s}, too small`, removed: 'Unavailable' }[st(t)]
       }`;
       tip.classList.add('on');
       el.style.cursor = st(t) === 'free' ? 'pointer' : 'not-allowed';
@@ -6050,8 +6098,9 @@ function mountDiningRoom(
   const onElUp = (e: PointerEvent) => {
     el.style.cursor = 'grab';
     if (dr && !dr.m) {
-      const t = hit(e);
-      if (lastMC) openMenuCard(lastMC);
+      const rawHit = hit(e);
+      const t = rawHit && !rawHit.removed ? rawHit : null;
+      if (lastMC && t) openMenuCard(t);
       else if (lastDish) openMenu(S.sel ? 2 : 1);
       else if (t && st(t) === 'free') {
         if (S.sitting) stand();
@@ -6317,6 +6366,14 @@ function mountDiningRoom(
     R.render(sc, cam);
   };
 
+  const onStorageSync = (e: StorageEvent) => {
+    if (e.key === LS_KEY && e.newValue) {
+      reloadState();
+      paint();
+    }
+  };
+  window.addEventListener('storage', onStorageSync);
+
   rafId = requestAnimationFrame(frame);
 
   return () => {
@@ -6330,6 +6387,7 @@ function mountDiningRoom(
     R.domElement.removeEventListener('webglcontextlost', onContextLost);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('storage', onStorageSync);
     glHost.removeEventListener('wheel', onWheel);
     if (ac) {
       try {

@@ -4997,6 +4997,39 @@ img.blogo {
   font-size: 0.72rem;
 }
 
+.tk-chip.warn {
+  background: rgba(208, 112, 90, 0.2);
+  border-color: rgba(208, 112, 90, 0.65);
+  color: #f6b6a5;
+}
+
+.tk-chip.off {
+  background: rgba(140, 133, 121, 0.14);
+  border-color: rgba(140, 133, 121, 0.45);
+  color: #b4aba0;
+}
+
+.tk-chip.bar {
+  background: rgba(230, 185, 110, 0.12);
+  border-color: rgba(230, 185, 110, 0.75);
+  color: #f3d9a0;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.68rem;
+}
+
+.cap-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.cap-ctrl strong {
+  min-width: 54px;
+  text-align: center;
+  font-size: 0.85rem;
+}
+
 .adm-grid2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
