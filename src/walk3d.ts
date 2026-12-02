@@ -111,7 +111,10 @@ export function walkOpen(restId?: string, onDeals?: WalkDealsCallback): void {
 
   ov.innerHTML = `
     <div class="walk-bar">
-      <span class="wt">Karachi<b>-Bites</b></span>
+      <div class="walk-bar-top">
+        <span class="wt">Karachi<b>-Bites</b></span>
+        <button type="button" class="wx" id="walkX">Close 3D</button>
+      </div>
       <div class="walk-tabs">
         ${APP_STATE.restaurants
           .map(
@@ -120,14 +123,25 @@ export function walkOpen(restId?: string, onDeals?: WalkDealsCallback): void {
           )
           .join('')}
       </div>
-      <label class="sr" for="walkBranch">Branch you plan to visit</label>
-      <select id="walkBranch"></select>
-      <button type="button" class="wx" id="walkX">Close 3D</button>
+      <div class="walk-bar-bot">
+        <label class="sr" for="walkBranch">Branch you plan to visit</label>
+        <select id="walkBranch"></select>
+      </div>
     </div>
     <div class="walk-stage" id="walkStage">
       <div class="walk-canvas" id="walkCanvas"></div>
       <div class="walk-vig"></div>
       <div class="walk-badge" id="walkBadge"></div>
+      <div class="walk-mobile-dpad" aria-label="Movement Controls">
+        <div class="dpad-row">
+          <button type="button" data-dir="w" aria-label="Forward">▲</button>
+        </div>
+        <div class="dpad-row">
+          <button type="button" data-dir="a" aria-label="Left">◀</button>
+          <button type="button" data-dir="s" aria-label="Backward">▼</button>
+          <button type="button" data-dir="d" aria-label="Right">▶</button>
+        </div>
+      </div>
       <div class="walk-intro" id="walkIntro">
         <div>
           <h2 id="walkIntroTitle"></h2>
@@ -6101,6 +6115,30 @@ function mountDiningRoom(
   };
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
+
+  $$('.walk-mobile-dpad button', ov).forEach((btn) => {
+    const dir = (btn as HTMLElement).dataset.dir;
+    if (!dir) return;
+    const press = (e: Event) => {
+      e.preventDefault();
+      if (S.intro && !S.go) {
+        S.go = performance.now();
+        introEl.classList.add('off');
+      }
+      keys[dir] = 1;
+      btn.classList.add('active');
+    };
+    const release = (e: Event) => {
+      e.preventDefault();
+      delete keys[dir];
+      btn.classList.remove('active');
+    };
+    btn.addEventListener('pointerdown', press);
+    btn.addEventListener('pointerup', release);
+    btn.addEventListener('pointerleave', release);
+    btn.addEventListener('touchstart', press, { passive: false });
+    btn.addEventListener('touchend', release, { passive: false });
+  });
 
   const enter = () => {
     if (S.intro && !S.go) {

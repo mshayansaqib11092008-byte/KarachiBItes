@@ -3913,6 +3913,42 @@ img.blogo {
   border-bottom: 1px solid rgba(230, 185, 110, 0.32);
 }
 
+.walk-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.walk-bar-bot {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+@media (min-width: 860px) {
+  .walk-bar-top {
+    width: auto;
+    justify-content: flex-start;
+  }
+  .walk-bar .wx:first-of-type {
+    /* desktop close button can be at the right */
+  }
+}
+
+@media (max-width: 860px) {
+  .walk-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+  }
+  .walk-bar select {
+    max-width: 100%;
+    width: 100%;
+  }
+}
+
 .walk-bar .wt {
   font-family: var(--serif);
   font-weight: 600;
@@ -3929,8 +3965,14 @@ img.blogo {
 .walk-tabs {
   display: flex;
   gap: 0.4rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   flex: 1;
+  scrollbar-width: none;
+}
+.walk-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .walk-tabs button {
@@ -5201,3 +5243,48 @@ img.blogo {
     display: none;
   }
 }
+
+/* Mobile D-Pad Control Console */
+.walk-mobile-dpad {
+  position: absolute;
+  right: 12px;
+  bottom: 110px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: rgba(20, 13, 9, 0.88);
+  backdrop-filter: blur(8px);
+  padding: 6px;
+  border-radius: 16px;
+  border: 1px solid rgba(230, 185, 110, 0.45);
+  touch-action: none;
+  box-shadow: 0 12px 30px rgba(0,0,0,0.65);
+}
+.walk-mobile-dpad .dpad-row {
+  display: flex;
+  gap: 4px;
+}
+.walk-mobile-dpad button {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(42, 27, 18, 0.95);
+  border: 1px solid rgba(230, 185, 110, 0.5);
+  color: var(--gold-bright);
+  font-size: 1rem;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.1s, transform 0.1s;
+}
+.walk-mobile-dpad button:active,
+.walk-mobile-dpad button.active {
+  background: var(--gold);
+  color: #170e09;
+  transform: scale(0.92);
+}
+
