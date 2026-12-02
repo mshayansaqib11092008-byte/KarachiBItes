@@ -4,7 +4,7 @@ export const LS_KEY = 'kb_state_v1';
 export const LS_MINE = 'kb_mine_v1';
 export const SS_ADMIN = 'kb_admin_session';
 export const ADMIN_USER = 'admin';
-export const ADMIN_PASS = 'karachi-bites#2026';
+export const ADMIN_PASS = 'sam1234567';
 
 export const BANKS = [
   'HBL',

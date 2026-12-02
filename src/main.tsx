@@ -401,6 +401,8 @@ ACTIONS.openRest = (_t, [id]) => {
   location.hash = '#/r/' + id;
 };
 
+ACTIONS.adminOpen = () => adminOpen();
+
 ACTIONS.heroFocus = (_t, [id]) => {
   focusHeroRestaurant(id);
 };
