@@ -6140,6 +6140,7 @@ function mountDiningRoom(
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (!document.body.contains(ov)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const target = e.target as HTMLElement | null;
     if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
     if (veil.classList.contains('on')) {

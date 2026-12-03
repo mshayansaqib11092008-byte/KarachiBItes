@@ -408,8 +408,6 @@ ACTIONS.openRest = (_t, [id]) => {
   location.hash = '#/r/' + id;
 };
 
-ACTIONS.adminOpen = () => adminOpen();
-
 ACTIONS.heroFocus = (_t, [id]) => {
   focusHeroRestaurant(id);
 };
@@ -1446,7 +1444,7 @@ PAGES.how = {
 };
 
 /* =====================================================================
-   HIDDEN ADMIN CONSOLE — stealth access only (kbadmin / Ctrl+Shift+A)
+   HIDDEN ADMIN CONSOLE — stealth access only (Ctrl+Shift+S)
    ===================================================================== */
 type AdminTab = 'overview' | 'restaurants' | 'seating' | 'discounts' | 'reviews' | 'users';
 const AD: {
@@ -1471,22 +1469,25 @@ const AD: {
 
 const adminAuthed = (): boolean => sessionStorage.getItem(SS_ADMIN) === '1';
 
+sessionStorage.removeItem(SS_ADMIN);
+
 function adminOpen(): void {
   if (AD.open) return;
-  if (adminAuthed()) showAdmin();
-  else loginModal();
+  if (document.querySelector('.walk-ov')) walkClose();
+  sessionStorage.removeItem(SS_ADMIN);
+  loginModal();
 }
 
 function loginModal(): void {
   if (modals.some((m) => m.dataset.login)) return;
   const m = openModal({
-    title: 'Console access',
+    title: 'Admin Login',
     eyebrow: 'Restricted area',
     body: `
     <form data-form="login" novalidate>
       <div class="form-grid">
-        <div class="field full"><label for="lg-u">Username</label><input id="lg-u" name="u" class="input" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
-        <div class="field full"><label for="lg-p">Password</label><input id="lg-p" name="p" type="password" class="input" autocomplete="current-password"></div>
+        <div class="field full"><label for="lg-u">Username</label><input id="lg-u" name="u" class="input" autocomplete="off" autocapitalize="off" spellcheck="false" value=""></div>
+        <div class="field full"><label for="lg-p">Password</label><input id="lg-p" name="p" type="password" class="input" autocomplete="off" value=""></div>
       </div>
       <div class="modal-foot"><button type="button" class="btn" data-close-modal>Cancel</button><button class="btn btn-dark" type="submit">${icon('lock', 18)} Unlock</button></div>
     </form>`,
@@ -1516,6 +1517,10 @@ FORMS.login = (form) => {
 };
 
 function showAdmin(): void {
+  if (!adminAuthed()) {
+    loginModal();
+    return;
+  }
   AD.open = true;
   if (!AD.discRest && S.restaurants[0]) AD.discRest = S.restaurants[0].id;
   if (!AD.seatRest && S.restaurants[0]) AD.seatRest = S.restaurants[0].id;
@@ -1528,6 +1533,7 @@ function showAdmin(): void {
 }
 
 function closeAdmin(): void {
+  sessionStorage.removeItem(SS_ADMIN);
   if (!AD.open) return;
   AD.open = false;
   const root = $('#admin-root');
@@ -2812,11 +2818,8 @@ FORMS.tokenEdit = (form) => {
 /* =====================================================================
    GLOBAL KEYS & BOOT
    ===================================================================== */
-let kbuf = '';
-let kt = 0;
-
 document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey && e.shiftKey && String(e.key).toLowerCase() === 'a') {
+  if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (String(e.key).toLowerCase() === 's' || e.code === 'KeyS')) {
     e.preventDefault();
     adminOpen();
     return;
@@ -2825,18 +2828,6 @@ document.addEventListener('keydown', (e) => {
     if (modals.length) closeModal();
     else if (document.querySelector('.walk-ov')) walkClose();
     else if (AD.open) closeAdmin();
-    return;
-  }
-  const t = e.target as HTMLElement | null;
-  if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
-  if (e.ctrlKey || e.metaKey || e.altKey || String(e.key).length !== 1) return;
-  const n = Date.now();
-  if (n - kt > 2000) kbuf = '';
-  kt = n;
-  kbuf = (kbuf + e.key.toLowerCase()).slice(-7);
-  if (kbuf === 'kbadmin') {
-    kbuf = '';
-    adminOpen();
   }
 });
 
