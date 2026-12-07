@@ -5,7 +5,7 @@ import { $, isSoftwareGl } from './data';
 interface DealCoinHandle {
   renderer: THREE.WebGLRenderer;
   pmrem: THREE.PMREMGenerator;
-  envRT: THREE.WebGLRenderTarget;
+  envRT: THREE.WebGLRenderTarget | null;
   scene: THREE.Scene;
   ro: ResizeObserver;
   raf: number;
@@ -121,8 +121,13 @@ export function stopDealCoin3D(): void {
       });
     }
   });
-  D3.envRT.dispose();
-  D3.pmrem.dispose();
+  if (D3.envRT) D3.envRT.dispose();
+  if (D3.pmrem) D3.pmrem.dispose();
+  try {
+    D3.renderer.forceContextLoss();
+  } catch {
+    // ignore
+  }
   D3.renderer.dispose();
   if (D3.renderer.domElement.parentNode) {
     D3.renderer.domElement.parentNode.removeChild(D3.renderer.domElement);
@@ -134,6 +139,25 @@ export function updateDealCoin3D(pct: number, sublabel = 'GROUP DEAL'): void {
   if (D3) D3.redrawFace(pct, sublabel);
 }
 
+function createCoinRenderer(): THREE.WebGLRenderer {
+  const configs: THREE.WebGLRendererParameters[] = [
+    { antialias: true, alpha: true, powerPreference: 'high-performance' },
+    { antialias: true, alpha: true },
+    { antialias: false, alpha: true },
+    { antialias: false, alpha: false },
+  ];
+  let lastErr: unknown;
+  for (const cfg of configs) {
+    try {
+      const r = new THREE.WebGLRenderer(cfg);
+      if (r && r.getContext()) return r;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('WebGL context unavailable');
+}
+
 export function initDealCoin3D(pct: number, sublabel = 'GROUP DEAL'): void {
   stopDealCoin3D();
   const el = $<HTMLElement>('#dealCoin3D');
@@ -142,11 +166,7 @@ export function initDealCoin3D(pct: number, sublabel = 'GROUP DEAL'): void {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    renderer = createCoinRenderer();
   } catch {
     el.innerHTML = `<div class="coin"><div class="coin-in"><div class="coin-face f"><div><b>${pct}%</b><small>${sublabel}</small></div></div><div class="coin-face k"><div><small>Karachi-Bites</small></div></div></div></div>`;
     return;
@@ -165,9 +185,14 @@ export function initDealCoin3D(pct: number, sublabel = 'GROUP DEAL'): void {
   cam.position.set(0, 0.15, 5.2);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-  scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.9;
+  let envRT: THREE.WebGLRenderTarget | null = null;
+  try {
+    envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.9;
+  } catch {
+    // optional PMREM fallback
+  }
 
   scene.add(new THREE.HemisphereLight(0xffe9c4, 0x2a1810, 1.0));
   const key = new THREE.DirectionalLight(0xfff1cf, 1.8);

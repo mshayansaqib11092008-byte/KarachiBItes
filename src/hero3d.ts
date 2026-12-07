@@ -14,7 +14,7 @@ import {
 interface Hero3DHandle {
   renderer: THREE.WebGLRenderer;
   pmrem: THREE.PMREMGenerator;
-  envRT: THREE.WebGLRenderTarget;
+  envRT: THREE.WebGLRenderTarget | null;
   scene: THREE.Scene;
   ro: ResizeObserver;
   raf: number;
@@ -707,8 +707,13 @@ export function stopHero3D(): void {
       });
     }
   });
-  H3.envRT.dispose();
-  H3.pmrem.dispose();
+  if (H3.envRT) H3.envRT.dispose();
+  if (H3.pmrem) H3.pmrem.dispose();
+  try {
+    H3.renderer.forceContextLoss();
+  } catch {
+    // ignore
+  }
   H3.renderer.dispose();
   if (H3.renderer.domElement.parentNode) {
     H3.renderer.domElement.parentNode.removeChild(H3.renderer.domElement);
@@ -720,25 +725,58 @@ export function focusHeroRestaurant(id: string): void {
   if (H3) H3.focusById(id);
 }
 
+function createHeroRenderer(): THREE.WebGLRenderer {
+  const configs: THREE.WebGLRendererParameters[] = [
+    { antialias: true, alpha: true, powerPreference: 'high-performance' },
+    { antialias: true, alpha: true },
+    { antialias: false, alpha: true },
+    { antialias: false, alpha: false },
+  ];
+  let lastErr: unknown;
+  for (const cfg of configs) {
+    try {
+      const r = new THREE.WebGLRenderer(cfg);
+      if (r && r.getContext()) return r;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('WebGL context unavailable');
+}
+
 export function initHero3D(onSelectRestaurant: (id: string) => void): void {
   stopHero3D();
   const el = $<HTMLElement>('#heroGL');
   if (!el) return;
 
+  // Clean previous canvas or error banners while preserving .gl-tip
+  el.querySelectorAll('canvas, .nogl3d').forEach((c) => c.remove());
+  let tip = $<HTMLElement>('.gl-tip', el);
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.className = 'gl-tip';
+    el.appendChild(tip);
+  }
+
   const rs = S.restaurants;
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const tip = $<HTMLElement>('.gl-tip', el);
 
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    renderer = createHeroRenderer();
   } catch {
-    el.innerHTML =
-      '<div class="nogl3d"><p>3D preview unavailable in this browser context. Use the directory cards below to explore.</p></div>';
+    const fallback = document.createElement('div');
+    fallback.className = 'nogl3d';
+    fallback.innerHTML = `
+      <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center">
+        <p style="margin:0;color:var(--sand);font-size:0.95rem">WebGL 3D preview is currently paused by browser context.</p>
+        <button type="button" class="btn btn-sm btn-sage" id="heroRetryBtn" style="pointer-events:auto">Launch 3D Table</button>
+      </div>`;
+    el.insertBefore(fallback, el.firstChild);
+    const retryBtn = fallback.querySelector<HTMLButtonElement>('#heroRetryBtn');
+    if (retryBtn) {
+      retryBtn.onclick = () => initHero3D(onSelectRestaurant);
+    }
     return;
   }
 
@@ -753,9 +791,14 @@ export function initHero3D(onSelectRestaurant: (id: string) => void): void {
   const cam = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-  scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.65;
+  let envRT: THREE.WebGLRenderTarget | null = null;
+  try {
+    envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.65;
+  } catch {
+    // PMREM optional fallback
+  }
 
   scene.add(new THREE.HemisphereLight(0xffe9c4, 0x26150c, 0.95));
   const keyLight = new THREE.DirectionalLight(0xfff0d0, 1.35);
@@ -1040,6 +1083,9 @@ export function initHero3D(onSelectRestaurant: (id: string) => void): void {
     ev.preventDefault();
     stopHero3D();
   };
+  const onContextRestored = () => {
+    initHero3D(onSelectRestaurant);
+  };
 
   el.addEventListener('pointermove', onMove);
   el.addEventListener('pointerdown', onDown);
@@ -1047,6 +1093,7 @@ export function initHero3D(onSelectRestaurant: (id: string) => void): void {
   el.addEventListener('pointerleave', onLeave);
   el.addEventListener('wheel', onWheel, { passive: false });
   renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+  renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
   let t = 0;
   const one = new THREE.Vector3(1, 1, 1);
@@ -1067,6 +1114,7 @@ export function initHero3D(onSelectRestaurant: (id: string) => void): void {
       el.removeEventListener('pointerleave', onLeave);
       el.removeEventListener('wheel', onWheel);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
     },
   };
 

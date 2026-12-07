@@ -433,10 +433,25 @@ function mountDiningRoom(
     over: false,
   };
 
-  // Setup WebGLRenderer
   let R: THREE.WebGLRenderer;
   try {
-    R = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const configs: THREE.WebGLRendererParameters[] = [
+      { antialias: true, powerPreference: 'high-performance' },
+      { antialias: true },
+      { antialias: false },
+    ];
+    let candidate: THREE.WebGLRenderer | null = null;
+    let lastErr: unknown;
+    for (const cfg of configs) {
+      try {
+        candidate = new THREE.WebGLRenderer(cfg);
+        if (candidate && candidate.getContext()) break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!candidate) throw lastErr || new Error('WebGL unavailable');
+    R = candidate;
   } catch {
     glHost.innerHTML =
       '<div class="nogl3d"><p>WebGL could not initialize for the 3D dining room.</p></div>';
@@ -6408,6 +6423,11 @@ function mountDiningRoom(
       }
     });
     texturesToDispose.forEach((t) => t.dispose());
+    try {
+      R.forceContextLoss();
+    } catch {
+      // ignore
+    }
     R.dispose();
     if (R.domElement.parentNode) R.domElement.parentNode.removeChild(R.domElement);
   };
