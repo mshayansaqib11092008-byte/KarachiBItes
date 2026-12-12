@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { syncTokenToCloud, syncSeatConfigToCloud } from './firebase';
 import {
   $,
   $$,
@@ -43,6 +44,9 @@ interface WalkTable {
   zz: number;
   s: number;
   b: boolean;
+  bookedSeats: number[];
+  remainingSeats: number[];
+  remainingCount: number;
   removed?: boolean;
   bp?: WalkTableBlueprint;
   y?: number;
@@ -3452,6 +3456,9 @@ function mountDiningRoom(
       zz: bp.zz,
       s: eff.seats,
       b: eff.isBooked,
+      bookedSeats: eff.bookedSeats,
+      remainingSeats: eff.remainingSeats,
+      remainingCount: eff.remainingCount,
       removed: eff.removed,
       bp,
       y: bp.y,
@@ -4734,6 +4741,9 @@ function mountDiningRoom(
       const eff = getEffectiveWalkTable(restaurant, t.bp);
       t.b = eff.isBooked;
       t.s = eff.seats;
+      t.bookedSeats = eff.bookedSeats;
+      t.remainingSeats = eff.remainingSeats;
+      t.remainingCount = eff.remainingCount;
       t.removed = eff.removed;
       if (t.g) t.g.visible = !t.removed;
       if (t.chairs) {
@@ -4748,7 +4758,8 @@ function mountDiningRoom(
   };
   syncWalkTables();
 
-  const st = (t: WalkTable) => (t.removed ? 'removed' : t.b ? 'booked' : t.s < S.g ? 'small' : 'free');
+  const st = (t: WalkTable) =>
+    t.removed ? 'removed' : t.remainingCount <= 0 ? 'booked' : t.remainingCount < S.g ? 'small' : 'free';
   const COL = { free: '#e6b96e', booked: '#d0705a', small: '#8c8579', removed: '#55504a' } as const;
 
   // Mood presets
@@ -5023,15 +5034,19 @@ function mountDiningRoom(
 
   const maxSeatsOf = (t: WalkTable) => Math.max(1, t.chairs?.length || t.s);
   const syncSeatsForTable = (t: WalkTable, anchorSeat?: number) => {
-    const cap = maxSeatsOf(t);
-    const want = Math.min(cap, Math.max(1, S.g));
-    const start = anchorSeat && anchorSeat >= 1 && anchorSeat <= cap ? anchorSeat : 1;
+    const avail = t.remainingSeats.length ? t.remainingSeats : [];
+    if (!avail.length) {
+      S.seats = [];
+      return;
+    }
+    const want = Math.min(avail.length, Math.max(1, S.g));
+    const startIdx = anchorSeat && avail.includes(anchorSeat) ? avail.indexOf(anchorSeat) : 0;
     const out: number[] = [];
     for (let i = 0; i < want; i++) {
-      out.push(((start - 1 + i) % cap) + 1);
+      out.push(avail[(startIdx + i) % avail.length]);
     }
     S.seats = out.sort((a, b) => a - b);
-    S.seat = start;
+    S.seat = avail[startIdx];
   };
   const formatSeats = (seats: number[]) =>
     seats.length ? seats.map((s) => `Seat ${pad(s)}`).join(', ') : 'Seat 01';
@@ -5039,14 +5054,15 @@ function mountDiningRoom(
   // Paint HUD
   const paint = () => {
     syncWalkTables();
-    const sum = `${dateOf(S.date)} · ${S.time} · ${S.g} guests`;
+    const totalRemainingSeats = TB.filter((t) => !t.removed).reduce((n, t) => n + t.remainingCount, 0);
+    const sum = `${dateOf(S.date)} · ${S.time} · ${S.g} guests · ${totalRemainingSeats} seats left`;
     $<HTMLElement>('#walkPsub', ov)!.textContent = sum;
     if (S.sel && st(S.sel) !== 'free') S.sel = null;
     if (S.sel) {
-      const cap = maxSeatsOf(S.sel);
-      S.seats = S.seats.filter((n) => n >= 1 && n <= cap);
-      if (!S.seats.length) syncSeatsForTable(S.sel, S.seat || 1);
-      if (!S.seats.includes(S.seat)) S.seat = S.seats[0];
+      const avail = S.sel.remainingSeats;
+      S.seats = S.seats.filter((n) => avail.includes(n));
+      if (!S.seats.length) syncSeatsForTable(S.sel, S.seat || avail[0]);
+      if (S.seats.length && !S.seats.includes(S.seat)) S.seat = S.seats[0];
     }
     TB.forEach((t) => {
       if (t.ring) {
@@ -5058,7 +5074,17 @@ function mountDiningRoom(
       }
       if (t.seatRings) {
         t.seatRings.forEach((sr, idx) => {
-          sr.visible = Boolean(!t.removed && S.sel === t && S.seats.includes(idx + 1));
+          const sNum = idx + 1;
+          const isSeatBooked = t.bookedSeats.includes(sNum);
+          const isSeatSelected = S.sel === t && S.seats.includes(sNum);
+          const mat = sr.material as THREE.MeshBasicMaterial;
+          if (!t.removed && idx < t.s && (isSeatBooked || isSeatSelected)) {
+            sr.visible = true;
+            mat.color.set(isSeatBooked ? '#d0705a' : '#ffd27a');
+            mat.opacity = isSeatBooked ? 0.72 : 0.92;
+          } else {
+            sr.visible = false;
+          }
         });
       }
     });
@@ -5076,7 +5102,7 @@ function mountDiningRoom(
       );
       $<HTMLElement>('#walkBn', ov)!.innerHTML = `${esc(Zn[S.sel.z].n)} · <b>${quote.pct}% Off Voucher</b><small>${
         S.sel.z === 'bar' ? `Bar Spot ${S.sel.id}` : `Table ${S.sel.id}`
-      } · ${esc(formatSeats(S.seats))} · Min ${inr(Zn[S.sel.z].p)} · Click seats in 3D to toggle</small>`;
+      } (${S.sel.remainingCount}/${S.sel.s} left) · ${esc(formatSeats(S.seats))} · Min ${inr(Zn[S.sel.z].p)} · Click free seats</small>`;
     }
     const rtBtn = $<HTMLButtonElement>('#walkRt', ov)!;
     rtBtn.style.display = TH.roof ? '' : 'none';
@@ -5084,9 +5110,10 @@ function mountDiningRoom(
     $<HTMLElement>('#walkZl', ov)!.innerHTML = ZO.map((k) => {
       const ts = TB.filter((t) => t.z === k && !t.removed);
       const f = ts.filter((t) => st(t) === 'free').length;
+      const remSeats = ts.reduce((n, t) => n + t.remainingCount, 0);
       return `<li><button type="button" class="walk-zi${S.zone === k ? ' on' : ''}${f ? '' : ' full'}" data-k="${k}" style="--c:${ZC[k]}"><i></i><span><b>${esc(
         Zn[k].n
-      )}</b><small>${ts.length === 0 ? 'Closed by venue' : f ? `${f} of ${ts.length} free` : 'Fully booked'}</small></span><span>${inr(Zn[k].p)}</span></button></li>`;
+      )}</b><small>${ts.length === 0 ? 'Closed by venue' : remSeats ? `${f}/${ts.length} spots · ${remSeats} seats left` : 'Fully booked'}</small></span><span>${inr(Zn[k].p)}</span></button></li>`;
     }).join('');
     ZO.forEach((k, i) => {
       chips[i].innerHTML = `<i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${ZC[k]};margin-right:7px"></i>${esc(
@@ -5114,7 +5141,7 @@ function mountDiningRoom(
   };
   $<HTMLButtonElement>('#walkGp', ov)!.onclick = () => {
     S.g = Math.min(8, S.g + 1);
-    if (S.sel && S.sel.s >= S.g && S.seats.length < Math.min(S.g, maxSeatsOf(S.sel))) {
+    if (S.sel && S.sel.remainingCount >= S.g && S.seats.length < Math.min(S.g, S.sel.remainingCount)) {
       syncSeatsForTable(S.sel, S.seat);
     }
     paint();
@@ -5295,14 +5322,14 @@ function mountDiningRoom(
         <div class="walk-occ">${zoneList
           .map(
             (z) =>
-              `<button type="button" data-z="${z}" aria-pressed="${MS.zone === z}">${SIDE[z]} · ${
-                TB.filter((x) => x.z === z && !x.removed && st(x) === 'free').length
-              } free</button>`
+              `<button type="button" data-z="${z}" aria-pressed="${MS.zone === z}">${SIDE[z]} · ${TB.filter(
+                (x) => x.z === z && !x.removed
+              ).reduce((n, x) => n + x.remainingCount, 0)} seats left</button>`
           )
           .join('')}</div>
         ${
           MS.zone
-            ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-top:8px">${TB.filter(
+            ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:8px;margin-top:8px">${TB.filter(
                 (x) => x.z === MS.zone && !x.removed
               )
                 .map((x) => {
@@ -5312,22 +5339,26 @@ function mountDiningRoom(
                   };background:${t === x ? 'rgba(230,185,110,0.18)' : 'transparent'}" data-t="${x.id}" ${
                     s === 'free' ? '' : 'disabled'
                   }><b>${x.z === 'bar' ? `Bar ${x.id}` : `Table ${x.id}`}</b><small style="display:block;color:var(--sand)">${
-                    s === 'free' ? `${x.s} seats` : s === 'booked' ? 'Booked' : 'Too small'
+                    s === 'free'
+                      ? `${x.remainingCount}/${x.s} seats free`
+                      : s === 'booked'
+                        ? 'All seats booked'
+                        : `${x.remainingCount} left (small)`
                   }</small></button>`;
                 })
                 .join('')}</div>`
-            : '<p class="lbl">Pick a zone to inspect free tables.</p>'
+            : '<p class="lbl">Pick a zone to inspect remaining seats.</p>'
         }
         ${
           t
-            ? `<div class="lbl" style="margin-top:12px">Tap individual seats at Table ${t.id} (synced live in 3D)</div>
+            ? `<div class="lbl" style="margin-top:12px">Tap remaining seats at ${t.z === 'bar' ? `Bar Spot ${t.id}` : `Table ${t.id}`} (${t.remainingCount} of ${t.s} free)</div>
                <div class="walk-seatchips">${Array.from({ length: cap }, (_, i) => i + 1)
-                 .map(
-                   (n) =>
-                     `<button type="button" class="walk-seatchip" data-seat="${n}" aria-pressed="${S.seats.includes(
-                       n
-                     )}">Seat ${pad(n)}</button>`
-                 )
+                 .map((n) => {
+                   const isTaken = t.bookedSeats.includes(n);
+                   return `<button type="button" class="walk-seatchip ${isTaken ? 'booked' : ''}" data-seat="${n}" aria-pressed="${
+                     !isTaken && S.seats.includes(n)
+                   }" ${isTaken ? 'disabled' : ''}>Seat ${pad(n)}${isTaken ? ' · Booked' : ''}</button>`;
+                 })
                  .join('')}</div>`
             : ''
         }`;
@@ -5423,13 +5454,14 @@ function mountDiningRoom(
       x.onclick = () => {
         if (!S.sel) return;
         const sNum = +x.dataset.seat!;
+        if (S.sel.bookedSeats.includes(sNum)) return;
         if (S.seats.includes(sNum)) {
           if (S.seats.length > 1) S.seats = S.seats.filter((n) => n !== sNum);
         } else {
           S.seats = [...S.seats, sNum].sort((a, b) => a - b);
         }
         S.seat = S.seats[0] || sNum;
-        if (S.seats.length > S.g) S.g = Math.min(S.sel.s, S.seats.length);
+        if (S.seats.length > S.g) S.g = Math.min(S.sel.remainingCount, S.seats.length);
         paint();
         paintMenu();
       };
@@ -5526,8 +5558,8 @@ function mountDiningRoom(
       const nm = MS.name.trim();
       const ph = MS.phone.replace(/\D/g, '');
       const msgEl = $<HTMLElement>('#wkMmsg', sheet);
-      if (!t || t.b) {
-        if (msgEl) msgEl.textContent = 'Select an available table first.';
+      if (!t || t.remainingCount <= 0 || S.seats.some((n) => t.bookedSeats.includes(n))) {
+        if (msgEl) msgEl.textContent = 'Select available remaining seats first.';
         return;
       }
       if (nm.length < 2) {
@@ -5543,9 +5575,6 @@ function mountDiningRoom(
         if (msgEl) msgEl.textContent = 'Enter all 4 card digits or leave blank for Website Confirmation.';
         return;
       }
-
-      t.b = true;
-      if (t.reservedTag) t.reservedTag.visible = true;
 
       const finalItems: TokenMenuItem[] = its.map(([name, info]) => ({
         name,
@@ -5594,9 +5623,16 @@ function mountDiningRoom(
         note: MS.note.trim() || undefined,
       };
 
-      setSeatOverride(restaurant.id, t.id, { status: 'default' });
       APP_STATE.tokens.push(tok);
+      syncTokenToCloud(tok).catch((err) => console.warn('Cloud 3D token sync:', err));
+      if (APP_STATE.seatConfig?.[restaurant.id]) {
+        syncSeatConfigToCloud(restaurant.id, APP_STATE.seatConfig[restaurant.id]).catch((err) =>
+          console.warn('Cloud seat config sync:', err)
+        );
+      }
       saveAppState();
+      syncWalkTables();
+      paint();
       setMine([...getMine(), tok.id]);
 
       MS.cart = {};
@@ -6075,14 +6111,22 @@ function mountDiningRoom(
     tip.style.top = `${e.clientY - rect.top}px`;
     if (t) {
       const tblName = t.z === 'bar' ? `Bar Spot ${t.id}` : `Table ${t.id}`;
+      const isSeatTaken = lastSeat > 0 && t.bookedSeats.includes(lastSeat);
       const seatTxt = lastSeat
-        ? ` · Seat ${pad(lastSeat)} (${S.sel === t && S.seats.includes(lastSeat) ? 'click to remove' : 'click to select'})`
+        ? isSeatTaken
+          ? ` · Seat ${pad(lastSeat)} (Booked)`
+          : ` · Seat ${pad(lastSeat)} (${S.sel === t && S.seats.includes(lastSeat) ? 'click to remove' : 'click to select'})`
         : '';
       tip.textContent = `${lastMC ? 'Menu card · ' : ''}${Zn[t.z].n} · ${tblName}${seatTxt} · ${
-        { free: 'Free', booked: 'Booked', small: `Seats ${t.s}, too small`, removed: 'Unavailable' }[st(t)]
+        {
+          free: `${t.remainingCount}/${t.s} seats remaining`,
+          booked: 'All seats booked',
+          small: `Only ${t.remainingCount} left, need ${S.g}`,
+          removed: 'Unavailable',
+        }[st(t)]
       }`;
       tip.classList.add('on');
-      el.style.cursor = st(t) === 'free' ? 'pointer' : 'not-allowed';
+      el.style.cursor = st(t) === 'free' && !isSeatTaken ? 'pointer' : 'not-allowed';
     } else if (lastDish) {
       tip.textContent = seaside
         ? 'Live Charcoal BBQ & Tasting Menu · click to browse dishes & claim discount'
@@ -6118,6 +6162,10 @@ function mountDiningRoom(
       if (lastMC && t) openMenuCard(t);
       else if (lastDish) openMenu(S.sel ? 2 : 1);
       else if (t && st(t) === 'free') {
+        if (lastSeat > 0 && t.bookedSeats.includes(lastSeat)) {
+          dr = null;
+          return;
+        }
         if (S.sitting) stand();
         if (S.sel === t && lastSeat > 0) {
           if (S.seats.includes(lastSeat)) {
@@ -6126,10 +6174,10 @@ function mountDiningRoom(
             S.seats = [...S.seats, lastSeat].sort((a, b) => a - b);
           }
           S.seat = lastSeat;
-          if (S.seats.length > S.g) S.g = Math.min(t.s, S.seats.length);
+          if (S.seats.length > S.g) S.g = Math.min(t.remainingCount, S.seats.length);
         } else {
           S.sel = t;
-          syncSeatsForTable(t, lastSeat || 1);
+          syncSeatsForTable(t, lastSeat > 0 && !t.bookedSeats.includes(lastSeat) ? lastSeat : t.remainingSeats[0]);
         }
         paint();
       } else if (!t && lastCab) openMenu(S.sel ? 3 : 1);
@@ -6327,9 +6375,11 @@ function mountDiningRoom(
     const pulse = 1 + Math.sin(now / 300) * 0.05;
     TB.forEach((t) => {
       if (t.ring) t.ring.scale.setScalar((S.plan ? 1.55 : 1) * (S.sel === t ? 1.12 * pulse : 1));
-      if (t.seatRings && t === S.sel) {
-        t.seatRings.forEach((sr) => {
-          if (sr.visible) sr.scale.setScalar(pulse);
+      if (t.seatRings) {
+        t.seatRings.forEach((sr, idx) => {
+          if (!sr.visible) return;
+          if (t === S.sel && S.seats.includes(idx + 1)) sr.scale.setScalar(pulse);
+          else sr.scale.setScalar(1);
         });
       }
       if (t.card) {

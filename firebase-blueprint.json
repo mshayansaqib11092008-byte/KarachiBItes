@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "Restaurant": {
+      "title": "Restaurant",
+      "description": "A restaurant or cafe listing in Karachi-Bites with branches and bank offers",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 50 },
+        "cuisines": { "type": "array" },
+        "cover": { "type": "string" },
+        "about": { "type": "string", "maxLength": 1000 },
+        "website": { "type": "string", "maxLength": 300 },
+        "foodpanda": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "avgBill": { "type": "number" },
+        "branches": { "type": "array" },
+        "popular": { "type": "array" },
+        "restDiscounts": { "type": "array" },
+        "sponsorDiscounts": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "submittedBy": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "name", "category", "avgBill"]
+    },
+    "Deal": {
+      "title": "Deal",
+      "description": "A group deal rule linked to a restaurant and eligible bank cards",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "restId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "mode": { "type": "string", "enum": ["min", "exact"] },
+        "persons": { "type": "number" },
+        "title": { "type": "string", "maxLength": 120 },
+        "pct": { "type": "number" },
+        "banks": { "type": "array" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["id", "restId", "persons", "pct"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "A user-submitted dining review with rating, bill and dish recommendations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "restId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "branchName": { "type": "string", "maxLength": 100 },
+        "name": { "type": "string", "maxLength": 100 },
+        "rating": { "type": "number" },
+        "title": { "type": "string", "maxLength": 150 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "visit": { "type": "string" },
+        "persons": { "type": "number" },
+        "bill": { "type": "number" },
+        "dish": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "restId", "name", "rating", "createdAt"]
+    },
+    "Token": {
+      "title": "Token",
+      "description": "A bank deal token or 3D seating reservation pass issued to a diner",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string", "maxLength": 30 },
+        "restId": { "type": "string" },
+        "restName": { "type": "string", "maxLength": 100 },
+        "branchId": { "type": "string" },
+        "branchName": { "type": "string", "maxLength": 100 },
+        "dealId": { "type": "string" },
+        "dealTitle": { "type": "string", "maxLength": 150 },
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "bank": { "type": "string", "maxLength": 50 },
+        "cardMask": { "type": "string", "maxLength": 40 },
+        "persons": { "type": "number" },
+        "pct": { "type": "number" },
+        "source": { "type": "string", "maxLength": 30 },
+        "seating": { "type": "string", "maxLength": 100 },
+        "issuedAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "status": { "type": "string", "maxLength": 30 }
+      },
+      "required": ["id", "code", "restId", "name", "issuedAt"]
+    },
+    "SeatConfig": {
+      "title": "SeatConfig",
+      "description": "3D floor seat and bar overrides per restaurant",
+      "type": "object",
+      "properties": {
+        "restId": { "type": "string" },
+        "tables": { "type": "object" }
+      },
+      "required": ["restId", "tables"]
+    }
+  },
+  "firestore": {
+    "/restaurants/{restaurantId}": {
+      "schema": { "$ref": "#/entities/Restaurant" },
+      "description": "Collection of curated and diner-submitted restaurants in Karachi"
+    },
+    "/deals/{dealId}": {
+      "schema": { "$ref": "#/entities/Deal" },
+      "description": "Collection of restaurant group deals"
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Collection of diner reviews and ratings"
+    },
+    "/tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/Token" },
+      "description": "Collection of generated bank discount tokens and table reservations"
+    },
+    "/seatConfigs/{restId}": {
+      "schema": { "$ref": "#/entities/SeatConfig" },
+      "description": "Per-restaurant 3D seating status and capacity overrides"
+    }
+  }
+}

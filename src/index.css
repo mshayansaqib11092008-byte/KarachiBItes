@@ -4616,6 +4616,15 @@ img.blogo {
   font-weight: 700;
 }
 
+.walk-seatchip.booked,
+.walk-seatchip:disabled {
+  background: rgba(208, 112, 90, 0.16);
+  border-color: rgba(208, 112, 90, 0.5);
+  color: #f3a18d;
+  cursor: not-allowed;
+  opacity: 0.78;
+}
+
 .walk-disc-box {
   display: flex;
   justify-content: space-between;
@@ -5028,6 +5037,48 @@ img.blogo {
   min-width: 54px;
   text-align: center;
   font-size: 0.85rem;
+}
+
+.seat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+  margin-top: 0.45rem;
+}
+
+.seat-pill {
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: 1px solid rgba(230, 185, 110, 0.35);
+  background: rgba(114, 178, 134, 0.16);
+  color: #a8e2b8;
+  transition: transform 0.14s, background 0.14s, border-color 0.14s;
+}
+
+.seat-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--gold);
+}
+
+.seat-pill.user {
+  background: rgba(208, 112, 90, 0.25);
+  border-color: rgba(208, 112, 90, 0.72);
+  color: #f7b8a8;
+}
+
+.seat-pill.held {
+  background: rgba(230, 185, 110, 0.22);
+  border-color: rgba(230, 185, 110, 0.75);
+  color: #f7dfa6;
+}
+
+.seat-rem {
+  display: block;
+  margin-top: 0.3rem;
+  font-size: 0.75rem;
+  color: var(--sand);
 }
 
 .adm-grid2 {

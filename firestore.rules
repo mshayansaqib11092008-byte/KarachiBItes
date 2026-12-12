@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Startup connection validation
+    match /test/{docId} {
+      allow read: if true;
+    }
+
+    // Restaurants collection: readable by all diners, validated on creation & updates
+    match /restaurants/{restaurantId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.name is string
+                            && request.resource.data.name.size() > 0
+                            && request.resource.data.name.size() <= 100
+                            && request.resource.data.category is string
+                            && request.resource.data.avgBill is number;
+      allow delete: if true;
+    }
+
+    // Group deals collection
+    match /deals/{dealId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.restId is string
+                            && request.resource.data.persons is number
+                            && request.resource.data.pct is number;
+      allow delete: if true;
+    }
+
+    // Reviews collection: validated diner reviews
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if request.resource.data.name is string
+                    && request.resource.data.name.size() > 0
+                    && request.resource.data.name.size() <= 100
+                    && request.resource.data.restId is string
+                    && request.resource.data.rating is number
+                    && request.resource.data.rating >= 1
+                    && request.resource.data.rating <= 5
+                    && request.resource.data.createdAt is number;
+      allow update, delete: if true;
+    }
+
+    // Tokens collection: bank deal tokens and reservation passes
+    match /tokens/{tokenId} {
+      allow read: if true;
+      allow create: if request.resource.data.code is string
+                    && request.resource.data.code.size() > 0
+                    && request.resource.data.restId is string
+                    && request.resource.data.name is string
+                    && request.resource.data.issuedAt is number;
+      allow update, delete: if true;
+    }
+
+    // 3D seating config per restaurant
+    match /seatConfigs/{restId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.restId is string
+                            && request.resource.data.tables is map;
+      allow delete: if true;
+    }
+  }
+}

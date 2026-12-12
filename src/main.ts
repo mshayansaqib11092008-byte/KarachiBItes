@@ -1,5 +1,19 @@
 import './index.css';
 import {
+  clearAllCloudData,
+  deleteDealFromCloud,
+  deleteRestaurantFromCloud,
+  deleteReviewFromCloud,
+  deleteSeatConfigFromCloud,
+  deleteTokenFromCloud,
+  listenToCloudData,
+  syncDealToCloud,
+  syncRestaurantToCloud,
+  syncReviewToCloud,
+  syncSeatConfigToCloud,
+  syncTokenToCloud,
+} from './firebase';
+import {
   $,
   $$,
   ADMIN_PASS,
@@ -43,6 +57,7 @@ import {
   maxBy,
   pad,
   ratingOf,
+  releaseBookingSeats,
   releaseTableBooking,
   reloadState,
   reviewsOf,
@@ -54,6 +69,7 @@ import {
   setState,
   stars,
   telHref,
+  toggleAdminSeatHold,
   tokenStatus,
   uid,
   walkZoneLabel,
@@ -408,6 +424,10 @@ ACTIONS.openRest = (_t, [id]) => {
   location.hash = '#/r/' + id;
 };
 
+ACTIONS.publicAddRest = () => {
+  openRestForm('');
+};
+
 ACTIONS.heroFocus = (_t, [id]) => {
   focusHeroRestaurant(id);
 };
@@ -524,7 +544,7 @@ function cardHTML(r: Restaurant, i: number): string {
   const open = r.branches.some(isOpen);
   return `<article class="rcard rv" style="--d:${(i % 4) * 0.06}s" data-act="openRest:${r.id}" tabindex="0" role="link" aria-label="${esc(r.name)} — view details">
     <div class="rc-media">
-      <img src="${esc(r.cover)}" alt="${esc(r.name)}" loading="lazy" onerror="this.remove()">
+      ${r.cover ? `<img src="${esc(r.cover)}" alt="${esc(r.name)}" loading="lazy" onerror="this.remove()">` : ''}
       <span class="rc-idx">${pad(i + 1)}</span>
       ${pct ? `<span class="rc-off">Up to <b>${pct}%</b> off</span>` : ''}
       <button type="button" class="rc-walk-btn" data-act="walk3dStop:${r.id}" aria-label="Walk in 3D at ${esc(r.name)}">${icon('cube', 14)} Walk in 3D</button>
@@ -805,7 +825,7 @@ PAGES.r = {
     const brName = (bid: string) => (bid === 'all' ? 'all branches' : r.branches.find((b) => b.id === bid)?.name || 'selected branch');
     return `
     <section class="d-cover dark">
-      <img src="${esc(r.cover)}" alt="${esc(r.name)} cover photo" onerror="this.remove()">
+      ${r.cover ? `<img src="${esc(r.cover)}" alt="${esc(r.name)} cover photo" onerror="this.remove()">` : ''}
       <div class="d-back"><div class="wrap"><a class="btn btn-sm" href="#/">${icon('back', 18)} All restaurants</a></div></div>
       <div class="wrap"><div class="d-title">
         <div><p class="eyebrow">${esc(r.category)} &nbsp;/&nbsp; Karachi</p><h1>${esc(r.name)}</h1>
@@ -982,6 +1002,7 @@ FORMS.review = (form) => {
     createdAt: Date.now(),
   };
   S.reviews.push(rv);
+  syncReviewToCloud(rv).catch((err) => console.warn('Cloud review sync:', err));
   save();
   closeModal();
   route(true);
@@ -1297,6 +1318,7 @@ FORMS.avail = (form) => {
     status: 'active',
   };
   S.tokens.push(t);
+  syncTokenToCloud(t).catch((err) => console.warn('Cloud token sync:', err));
   save();
   setMine([...getMine(), t.id]);
   D.tokenId = t.id;
@@ -1557,15 +1579,16 @@ const ADTABS: [AdminTab, string, string][] = [
 const admHead = (t: string, p?: string, act = ''): string =>
   `<div class="adm-h"><div><h2>${t}</h2>${p ? `<p>${p}</p>` : ''}</div>${act}</div>`;
 
-function usersRegistry(): { name: string; reviews: Review[]; tokens: TokenRecord[] }[] {
-  const m = new Map<string, { name: string; reviews: Review[]; tokens: TokenRecord[] }>();
+function usersRegistry(): { name: string; reviews: Review[]; tokens: TokenRecord[]; restaurants: Restaurant[] }[] {
+  const m = new Map<string, { name: string; reviews: Review[]; tokens: TokenRecord[]; restaurants: Restaurant[] }>();
   const get = (n: string) => {
     const k = n.trim().toLowerCase();
-    if (!m.has(k)) m.set(k, { name: n.trim(), reviews: [], tokens: [] });
+    if (!m.has(k)) m.set(k, { name: n.trim(), reviews: [], tokens: [], restaurants: [] });
     return m.get(k)!;
   };
   S.reviews.forEach((r) => get(r.name).reviews.push(r));
   S.tokens.forEach((t) => get(t.name).tokens.push(t));
+  S.restaurants.filter((r) => r.submittedBy).forEach((r) => get(r.submittedBy!).restaurants.push(r));
   return [...m.values()];
 }
 
@@ -1582,9 +1605,16 @@ function adOverview(): string {
       i: 'ticket',
       x: `<b>${esc(k.name)}</b> ${k.source === 'walk3d' ? 'booked 3D seating' : 'generated voucher'} ${esc(k.code)} (${k.pct}%) at ${esc(k.restName)}${k.seating ? ` &mdash; ${esc(k.seating)}` : ''}`,
     })),
+    ...S.restaurants
+      .filter((r) => r.createdAt)
+      .map((r) => ({
+        t: r.createdAt!,
+        i: 'plus',
+        x: `<b>${esc(r.submittedBy || 'Guest Diner')}</b> submitted new restaurant <b>${esc(r.name)}</b>`,
+      })),
   ]
     .sort((a, b) => b.t - a.t)
-    .slice(0, 8);
+    .slice(0, 10);
   const stats: [string, number][] = [
     ['Restaurants', S.restaurants.length],
     ['Branches', S.restaurants.reduce((n, r) => n + r.branches.length, 0)],
@@ -1612,7 +1642,7 @@ function adRestaurants(): string {
   ${S.restaurants
     .map((r) => {
       const { avg, count } = ratingOf(r.id);
-      return `<tr><td><img class="thumb" src="${esc(r.cover)}" alt="" onerror="this.style.visibility='hidden'"></td><td><b>${esc(r.name)}</b><small>${esc(r.category)} &middot; ${esc(r.cuisines.join(', '))}</small></td><td>${r.branches.map((b) => `<span class="ln">${esc(b.name)}</span>`).join('')}</td><td>${fmt(r.avgBill)}</td><td>${r.restDiscounts.length} restaurant<br>${r.sponsorDiscounts.length} sponsor<br>${dealsOf(r.id).length} deals</td><td>${count ? avg.toFixed(1) + ' (' + count + ')' : '—'}</td><td><div class="acts"><button class="btn btn-sm" data-act="adResEdit:${r.id}">${icon('edit', 16)} Edit</button><button class="btn btn-sm btn-dark" data-act="adResDel:${r.id}">${icon('trash', 16)}</button></div></td></tr>`;
+      return `<tr><td><img class="thumb" src="${esc(r.cover)}" alt="" onerror="this.style.visibility='hidden'"></td><td><b>${esc(r.name)}</b>${r.createdAt ? `<br><small style="color:var(--gold-bright);display:inline-flex;align-items:center;gap:4px"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg> Added ${fmtDT(r.createdAt)} by ${esc(r.submittedBy || 'Guest')}</small>` : ''}<small>${esc(r.category)} &middot; ${esc(r.cuisines.join(', '))}</small></td><td>${r.branches.map((b) => `<span class="ln">${esc(b.name)}</span>`).join('')}</td><td>${fmt(r.avgBill)}</td><td>${r.restDiscounts.length} restaurant<br>${r.sponsorDiscounts.length} sponsor<br>${dealsOf(r.id).length} deals</td><td>${count ? avg.toFixed(1) + ' (' + count + ')' : '—'}</td><td><div class="acts"><button class="btn btn-sm" data-act="adResEdit:${r.id}">${icon('edit', 16)} Edit</button><button class="btn btn-sm btn-dark" data-act="adResDel:${r.id}">${icon('trash', 16)}</button></div></td></tr>`;
     })
     .join('') || '<tr><td colspan="7">No restaurants yet.</td></tr>'}
   </tbody></table></div>`
@@ -1689,26 +1719,32 @@ function adReviews(): string {
 
 function adUsers(): string {
   const users = usersRegistry().sort(
-    (a, b) => b.reviews.length + b.tokens.length - (a.reviews.length + a.tokens.length) || a.name.localeCompare(b.name)
+    (a, b) =>
+      b.reviews.length + b.tokens.length + b.restaurants.length -
+        (a.reviews.length + a.tokens.length + a.restaurants.length) || a.name.localeCompare(b.name)
   );
   const redeemed = S.tokens.filter((t) => t.status === 'redeemed').length;
   const stats: [string, number][] = [
     ['Unique users', users.length],
     ['Reviews', S.reviews.length],
     ['Tokens issued', S.tokens.length],
-    ['Tokens redeemed', redeemed],
+    ['User places', S.restaurants.filter((r) => r.createdAt).length],
   ];
   return (
-    admHead('Users & activity', 'Everyone who has reviewed a restaurant or generated a deal token on this site.') +
+    admHead('Users & activity', 'Everyone who has reviewed a restaurant, submitted a place or generated a deal token on this site.') +
     `<div class="stats">${stats.map(([l, v]) => `<div class="stat"><b>${v}</b><small>${l}</small></div>`).join('')}</div>
-  <div class="tbl-wrap"><table class="tbl" style="min-width:860px"><thead><tr><th>User</th><th>Reviewed (restaurant &amp; branch)</th><th>Bill &amp; rating summary</th><th>Deal tokens</th></tr></thead><tbody>
+  <div class="tbl-wrap"><table class="tbl" style="min-width:860px"><thead><tr><th>User</th><th>Reviewed &amp; added places</th><th>Bill &amp; rating summary</th><th>Deal tokens</th></tr></thead><tbody>
   ${users
     .map((u) => {
       const n = u.reviews.length;
       const avg = n ? u.reviews.reduce((s, r) => s + r.rating, 0) / n : 0;
       const bill = u.reviews.reduce((s, r) => s + r.bill, 0);
-      return `<tr><td><b>${esc(u.name)}</b><small>${n} review${n === 1 ? '' : 's'} &middot; ${u.tokens.length} token${u.tokens.length === 1 ? '' : 's'}</small></td>
-    <td>${u.reviews.map((r) => `<span class="ln">${esc(RS(r.restId)?.name || '(removed)')} <small style="display:inline">&mdash; ${esc(branchLabel(r))}</small></span>`).join('') || '<small>—</small>'}</td>
+      const restCount = u.restaurants.length;
+      return `<tr><td><b>${esc(u.name)}</b><small>${n} review${n === 1 ? '' : 's'} &middot; ${u.tokens.length} token${u.tokens.length === 1 ? '' : 's'}${restCount ? ` &middot; ${restCount} added place${restCount === 1 ? '' : 's'}` : ''}</small></td>
+    <td>${[
+      ...u.reviews.map((r) => `<span class="ln">${esc(RS(r.restId)?.name || '(removed)')} <small style="display:inline">&mdash; ${esc(branchLabel(r))}</small></span>`),
+      ...u.restaurants.map((r) => `<span class="ln" style="color:var(--gold-bright)"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg> Added place: <b>${esc(r.name)}</b> <small style="display:inline">(${fmtDT(r.createdAt || 0)})</small></span>`),
+    ].join('') || '<small>—</small>'}</td>
     <td>${n ? `<b>${avg.toFixed(1)}</b> avg rating<small>${fmt(bill)} total bills</small>` : '<small>—</small>'}</td>
     <td>${u.tokens
       .map((t) => {
@@ -1735,19 +1771,13 @@ function seatRows(r: Restaurant): string {
     .filter((eff) => {
       if (AD.seatZone !== 'all' && eff.bp.z !== AD.seatZone) return false;
       if (!q) return true;
-      const b = eff.activeBooking;
       const label = eff.bp.z === 'bar' ? `bar spot ${eff.bp.id}` : `table ${eff.bp.id}`;
       const hay = [
         label,
         String(eff.bp.id),
         walkZoneLabel(r, eff.bp.z),
         eff.override?.note || '',
-        b?.name || '',
-        b?.phone || '',
-        b?.code || '',
-        b?.bank || '',
-        b?.dealTitle || '',
-        b?.seating || '',
+        ...eff.bookings.flatMap((b) => [b.name, b.phone || '', b.code, b.bank, b.dealTitle, b.seating || '']),
       ]
         .join(' ')
         .toLowerCase();
@@ -1757,7 +1787,7 @@ function seatRows(r: Restaurant): string {
   return (
     list
       .map((eff) => {
-        const { bp, override, activeBooking, seats, removed, isBooked, stateKind } = eff;
+        const { bp, override, bookings, activeBooking, seats, removed, isBooked, stateKind } = eff;
         const isBar = bp.z === 'bar';
         const maxCap = isBar ? 4 : 8;
         const spotName = isBar ? `Bar Spot ${bp.id}` : `Table ${bp.id}`;
@@ -1765,24 +1795,49 @@ function seatRows(r: Restaurant): string {
           stateKind === 'removed'
             ? '<span class="tk-chip off">Removed from 3D</span>'
             : stateKind === 'booked_user'
-              ? '<span class="tk-chip warn">Booked · Walk-3D</span>'
+              ? '<span class="tk-chip warn">Booked · Walk-3D (Full)</span>'
               : stateKind === 'reserved_admin'
-                ? '<span class="tk-chip warn">Reserved / Held</span>'
-                : '<span class="tk-chip ok">Available in 3D</span>';
+                ? '<span class="tk-chip warn">Reserved / Held (Full)</span>'
+                : stateKind === 'partial'
+                  ? `<span class="tk-chip ok">Partial (${eff.remainingCount}/${seats} free)</span>`
+                  : `<span class="tk-chip ok">Available (${seats}/${seats} free)</span>`;
+
+        const seatPillsHtml = removed
+          ? ''
+          : `<div class="seat-pills">${Array.from({ length: seats }, (_, idx) => {
+              const n = idx + 1;
+              const isUser = eff.userBookedSeats.includes(n);
+              const isHeld = eff.adminHeldSeats.includes(n);
+              const cls = isUser ? 'seat-pill user' : isHeld ? 'seat-pill held' : 'seat-pill';
+              const lbl = isUser ? `S${n} · User` : isHeld ? `S${n} · Held` : `S${n}`;
+              const title = isUser
+                ? `Seat ${n} booked by customer — click to remove from bookings`
+                : isHeld
+                  ? `Seat ${n} held by Admin — click to make free`
+                  : `Seat ${n} remaining/free — click to mark Booked/Held`;
+              return `<button type="button" class="${cls}" data-act="adSeatToggleSeat:${bp.id}:${n}" title="${title}">${lbl}</button>`;
+            }).join('')}</div><span class="seat-rem">${eff.remainingCount} of ${seats} remaining &middot; ${eff.bookedSeats.length} booked</span>`;
 
         let whoHtml = '';
-        if (activeBooking) {
-          const seatNums =
-            activeBooking.seatNumbers && activeBooking.seatNumbers.length
-              ? activeBooking.seatNumbers.map((s) => `Seat ${pad(s)}`).join(', ')
-              : activeBooking.seating || `${activeBooking.persons} seats`;
-          const menuNote =
-            activeBooking.menuItems && activeBooking.menuItems.length
-              ? `<small>Pre-order: ${activeBooking.menuItems.length} item(s) &middot; ${fmt(activeBooking.discountedTotal || activeBooking.subtotal || 0)}</small>`
-              : '';
-          whoHtml = `<b>${esc(activeBooking.name)}</b>${activeBooking.phone ? `<small>${esc(activeBooking.phone)}</small>` : ''}<small>${esc(activeBooking.branchName)}${activeBooking.visitDate ? ` &middot; ${esc(activeBooking.visitDate)}` : ''}${activeBooking.visitTime ? ` ${esc(activeBooking.visitTime)}` : ''}</small><small>${activeBooking.persons} guests (${esc(seatNums)})</small>${menuNote}${activeBooking.occasion || activeBooking.note ? `<small>${esc([activeBooking.occasion, activeBooking.note].filter(Boolean).join(' · '))}</small>` : ''}`;
-        } else if (stateKind === 'reserved_admin') {
-          whoHtml = `<small>${esc(override?.note || 'Held on 3D floor plan (click Free Seat to open for booking)')}</small>`;
+        if (bookings.length) {
+          whoHtml = bookings
+            .map((bk) => {
+              const seatNums =
+                bk.seatNumbers && bk.seatNumbers.length
+                  ? bk.seatNumbers.map((s) => `Seat ${pad(s)}`).join(', ')
+                  : bk.seating || `${bk.persons} seats`;
+              const menuNote =
+                bk.menuItems && bk.menuItems.length
+                  ? `<small>Pre-order: ${bk.menuItems.length} item(s) &middot; ${fmt(bk.discountedTotal || bk.subtotal || 0)}</small>`
+                  : '';
+              return `<div style="padding-bottom:.45rem;margin-bottom:.45rem;border-bottom:1px dashed rgba(230,185,110,.2)"><b>${esc(bk.name)}</b>${bk.phone ? `<small>${esc(bk.phone)}</small>` : ''}<small>${esc(bk.branchName)}${bk.visitDate ? ` &middot; ${esc(bk.visitDate)}` : ''}${bk.visitTime ? ` ${esc(bk.visitTime)}` : ''}</small><small>${bk.persons} guests (${esc(seatNums)})</small>${menuNote}${bk.occasion || bk.note ? `<small>${esc([bk.occasion, bk.note].filter(Boolean).join(' · '))}</small>` : ''}</div>`;
+            })
+            .join('');
+          if (eff.adminHeldSeats.length) {
+            whoHtml += `<small>Admin held seats: ${eff.adminHeldSeats.map((s) => `S${s}`).join(', ')}</small>`;
+          }
+        } else if (stateKind === 'reserved_admin' || eff.adminHeldSeats.length) {
+          whoHtml = `<small>${esc(override?.note || 'Held on 3D floor plan (click seat pill or Free All Seats to open)')}</small>`;
         } else if (removed) {
           whoHtml = `<small>Hidden from 3D floor &amp; zone counts</small>`;
         } else {
@@ -1790,33 +1845,34 @@ function seatRows(r: Restaurant): string {
         }
 
         let voucherHtml = '<small>—</small>';
-        if (activeBooking) {
-          const ts = tokenStatus(activeBooking);
-          voucherHtml = `<span class="tk-chip ${ts.ok ? 'ok' : 'used'}">${esc(activeBooking.code)} &middot; ${activeBooking.pct}% &middot; ${ts.label} ${
-            activeBooking.status === 'redeemed'
-              ? `<button data-act="adTokToggle:${activeBooking.id}">undo</button>`
-              : ts.ok
-                ? `<button data-act="adTokToggle:${activeBooking.id}">redeem</button>`
-                : ''
-          }</span><small>${esc(activeBooking.bank)} &middot; ${esc(activeBooking.dealTitle)}</small>`;
+        if (bookings.length) {
+          voucherHtml = bookings
+            .map((bk) => {
+              const ts = tokenStatus(bk);
+              return `<div style="padding-bottom:.45rem;margin-bottom:.45rem;border-bottom:1px dashed rgba(230,185,110,.2)"><span class="tk-chip ${ts.ok ? 'ok' : 'used'}">${esc(bk.code)} &middot; ${bk.pct}% &middot; ${ts.label} ${
+                bk.status === 'redeemed'
+                  ? `<button data-act="adTokToggle:${bk.id}">undo</button>`
+                  : ts.ok
+                    ? `<button data-act="adTokToggle:${bk.id}">redeem</button>`
+                    : ''
+              }</span><small>${esc(bk.bank)} &middot; ${esc(bk.dealTitle)}</small><div class="acts" style="margin-top:.3rem"><button class="btn btn-sm" data-act="adTokUnseat:${bk.id}">Remove from bookings</button><button class="btn btn-sm" data-act="adTokEdit:${bk.id}">Edit</button><button class="btn btn-sm btn-dark" data-act="adTokDel:${bk.id}">Revoke</button></div></div>`;
+            })
+            .join('');
         }
 
         const actsHtml = removed
           ? `<button class="btn btn-sm btn-sage" data-act="adSeatStatus:${bp.id}:default">${icon('check', 16)} Keep / Restore</button>`
           : `<button class="btn btn-sm" data-act="adSeatModal:${bp.id}:${activeBooking ? 'edit' : 'book'}">${icon('edit', 16)} ${activeBooking ? 'Edit' : 'Book & Voucher'}</button>
-             ${
-               isBooked
-                 ? `<button class="btn btn-sm btn-sage" data-act="adSeatFree:${bp.id}">${icon('check', 16)} Free Seat</button>`
-                 : `<button class="btn btn-sm" data-act="adSeatStatus:${bp.id}:reserved">Hold</button>`
-             }
+             ${eff.remainingCount > 0 ? `<button class="btn btn-sm" data-act="adSeatStatus:${bp.id}:reserved">Hold All</button>` : ''}
+             ${eff.bookedSeats.length > 0 || isBooked ? `<button class="btn btn-sm btn-sage" data-act="adSeatFree:${bp.id}">${icon('check', 16)} Free All Seats</button>` : ''}
              <button class="btn btn-sm btn-dark" data-act="adSeatStatus:${bp.id}:removed" title="Remove from 3D">${icon('trash', 16)} Remove</button>`;
 
         return `<tr>
           <td><b>${esc(spotName)}</b> ${isBar ? '<span class="tk-chip bar">Bar</span>' : ''}${bp.y ? '<span class="tk-chip">Rooftop</span>' : ''}<small>${esc(walkZoneLabel(r, bp.z))}</small>${override?.note ? `<small>${esc(override.note)}</small>` : ''}</td>
-          <td><div class="cap-ctrl"><button type="button" class="btn btn-sm" data-act="adSeatCap:${bp.id}:-1" ${removed || seats <= 1 ? 'disabled' : ''} aria-label="Decrease seats">&minus;</button><strong>${seats} ${seats === 1 ? 'seat' : 'seats'}</strong><button type="button" class="btn btn-sm" data-act="adSeatCap:${bp.id}:1" ${removed || seats >= maxCap ? 'disabled' : ''} aria-label="Increase seats">+</button></div></td>
+          <td><div class="cap-ctrl"><button type="button" class="btn btn-sm" data-act="adSeatCap:${bp.id}:-1" ${removed || seats <= 1 ? 'disabled' : ''} aria-label="Decrease seats">&minus;</button><strong>${seats} ${seats === 1 ? 'seat' : 'seats'}</strong><button type="button" class="btn btn-sm" data-act="adSeatCap:${bp.id}:1" ${removed || seats >= maxCap ? 'disabled' : ''} aria-label="Increase seats">+</button></div>${seatPillsHtml}</td>
           <td>${statusChip}</td>
           <td style="min-width:210px">${whoHtml}</td>
-          <td style="min-width:190px">${voucherHtml}</td>
+          <td style="min-width:220px">${voucherHtml}</td>
           <td><div class="acts">${actsHtml}</div></td>
         </tr>`;
       })
@@ -1848,7 +1904,7 @@ function voucherLedgerRows(r: Restaurant): string {
           <td><b>${esc(spot)}</b><small>${esc(t.branchName)}${t.seating ? ` &middot; ${esc(t.seating)}` : ''}</small></td>
           <td><b>${t.pct}% off</b><small>${esc(t.bank)} &middot; ${esc(t.dealTitle)}</small></td>
           <td>${t.menuItems?.length ? `<b>${fmt(t.discountedTotal || t.subtotal || 0)}</b><small>${t.menuItems.length} item(s)</small>` : '<small>Voucher only</small>'}</td>
-          <td><div class="acts"><button class="btn btn-sm" data-act="adTokToggle:${t.id}">${t.status === 'redeemed' ? 'Set Active' : 'Redeem'}</button><button class="btn btn-sm" data-act="adTokEdit:${t.id}">${icon('edit', 16)} Edit</button><button class="btn btn-sm btn-dark" data-act="adTokDel:${t.id}">${icon('trash', 16)} Revoke</button></div></td>
+          <td><div class="acts">${t.tableId ? `<button class="btn btn-sm" data-act="adTokUnseat:${t.id}">Remove from bookings</button>` : ''}<button class="btn btn-sm" data-act="adTokToggle:${t.id}">${t.status === 'redeemed' ? 'Set Active' : 'Redeem'}</button><button class="btn btn-sm" data-act="adTokEdit:${t.id}">${icon('edit', 16)} Edit</button><button class="btn btn-sm btn-dark" data-act="adTokDel:${t.id}">${icon('trash', 16)} Revoke</button></div></td>
         </tr>`;
       })
       .join('') || '<tr><td colspan="6">No vouchers issued for this restaurant yet.</td></tr>'
@@ -1866,17 +1922,20 @@ function adSeating(): string {
   const booked = active.filter((x) => x.isBooked);
   const removed = all.filter((x) => x.removed);
   const barAll = active.filter((x) => x.bp.z === 'bar');
-  const barFree = barAll.filter((x) => x.isAvailable);
+  const barRemainingSeats = barAll.reduce((n, x) => n + x.remainingCount, 0);
+  const barTotalSeats = barAll.reduce((n, x) => n + x.seats, 0);
   const totalSeats = active.reduce((n, x) => n + x.seats, 0);
+  const totalRemainingSeats = active.reduce((n, x) => n + x.remainingCount, 0);
+  const totalBookedSeats = active.reduce((n, x) => n + x.bookedSeats.length, 0);
   const zonesPresent = [...new Set(all.map((x) => x.bp.z))];
   const restTokens = S.tokens.filter((t) => t.restId === r.id);
 
   const stats: [string, string | number][] = [
-    ['Active 3D Spots', active.length],
-    ['Total Active Seats', totalSeats],
-    ['Available in 3D', avail.length],
-    ['Booked / Held', booked.length],
-    ['Bar Spots Free', `${barFree.length} / ${barAll.length}`],
+    ['Remaining Free Seats', `${totalRemainingSeats} / ${totalSeats}`],
+    ['Booked / Held Seats', totalBookedSeats],
+    ['Open / Partial Spots', avail.length],
+    ['Full / Held Spots', booked.length],
+    ['Bar Seats Free', `${barRemainingSeats} / ${barTotalSeats}`],
     ['Removed from 3D', removed.length],
     ['Issued Vouchers', restTokens.length],
   ];
@@ -1884,7 +1943,7 @@ function adSeating(): string {
   return (
     admHead(
       '3D Seats, Bar Counter & Vouchers',
-      'Inspect Walk-3D bookings, see who reserved each table or bar seat and their voucher, edit seat counts, hold/free seats, or keep/remove spots from 3D.',
+      'Click any individual seat pill (S1, S2...) to mark it Booked/Held or release it from user bookings. Full tables or single bookings can also be removed from Bookings.',
       `<div class="acts">${
         removed.length
           ? `<button class="btn btn-sage" data-act="adSeatRestoreAll">${icon('check', 18)} Restore ${removed.length} removed</button>`
@@ -1898,9 +1957,9 @@ function adSeating(): string {
     </div>
     <div class="stats">${stats.map(([l, v]) => `<div class="stat"><b>${v}</b><small>${l}</small></div>`).join('')}</div>
     <h3 class="adm-sub">3D Tables &amp; Bar Counter Seats</h3>
-    <div class="tbl-wrap" style="margin-bottom:2rem"><table class="tbl" style="min-width:980px"><thead><tr><th>Table / Spot</th><th>Seats</th><th>3D Status</th><th>Booked By (Guest Details)</th><th>Issued Voucher</th><th>Admin Controls</th></tr></thead><tbody id="seatTbl">${seatRows(r)}</tbody></table></div>
+    <div class="tbl-wrap" style="margin-bottom:2rem"><table class="tbl" style="min-width:1040px"><thead><tr><th>Table / Spot</th><th>Per-Seat Control (Click S#)</th><th>3D Status</th><th>Booked By (Guest Details)</th><th>Issued Voucher &amp; Bookings</th><th>Admin Controls</th></tr></thead><tbody id="seatTbl">${seatRows(r)}</tbody></table></div>
     <h3 class="adm-sub"><span>${esc(r.name)} &middot; Issued Vouchers &amp; Bookings Ledger (${restTokens.length})</span></h3>
-    <div class="tbl-wrap"><table class="tbl" style="min-width:920px"><thead><tr><th>Voucher Code</th><th>Customer</th><th>Assigned 3D Seat / Branch</th><th>Discount &amp; Bank</th><th>Pre-Order</th><th>Actions</th></tr></thead><tbody id="voucherTbl">${voucherLedgerRows(r)}</tbody></table></div>`
+    <div class="tbl-wrap"><table class="tbl" style="min-width:960px"><thead><tr><th>Voucher Code</th><th>Customer</th><th>Assigned 3D Seat / Branch</th><th>Discount &amp; Bank</th><th>Pre-Order</th><th>Actions</th></tr></thead><tbody id="voucherTbl">${voucherLedgerRows(r)}</tbody></table></div>`
   );
 }
 
@@ -1941,6 +2000,12 @@ ACTIONS.adLogout = () => {
 
 ACTIONS.adReset = async () => {
   if (await confirmDialog('Reset everything (restaurants, deals, reviews, tokens, 3D seats) back to the demo data?', 'Reset')) {
+    await clearAllCloudData().catch((err) => console.warn('Cloud reset error:', err));
+    knownCloudRests.clear();
+    knownCloudDeals.clear();
+    knownCloudRevs.clear();
+    knownCloudTokens.clear();
+    knownCloudSeats.clear();
     setState(seed());
     save();
     setMine([]);
@@ -1969,7 +2034,7 @@ function branchRowHTML(b: Branch): string {
 
 function openRestForm(id: string): void {
   const existing = id ? RS(id) : null;
-  const r = existing || {
+  const r: Omit<Restaurant, 'restDiscounts' | 'sponsorDiscounts'> = existing || {
     id: '',
     name: '',
     category: 'Cafe',
@@ -1982,6 +2047,7 @@ function openRestForm(id: string): void {
     avgBill: 0,
     branches: [{ id: uid(), name: '', address: '', open: '12:00', close: '23:00', phone: '', maps: '' }],
     popular: [],
+    submittedBy: '',
   };
   openModal({
     title: id ? `Edit ${r.name}` : 'Add restaurant',
@@ -1991,12 +2057,13 @@ function openRestForm(id: string): void {
   <form data-form="restaurant" data-id="${esc(id || '')}" novalidate>
     <div class="form-grid">
       <div class="field"><label for="rf-name">Restaurant name</label><input id="rf-name" name="name" class="input" value="${esc(r.name)}" maxlength="80"></div>
+      <div class="field"><label for="rf-sub">Your name (Submitter)</label><input id="rf-sub" name="submittedBy" class="input" value="${esc(r.submittedBy || '')}" placeholder="e.g. Danish Khan"></div>
       <div class="field"><label for="rf-cat">Category</label><select id="rf-cat" name="category" class="select">${CATS.map((c) => `<option ${r.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
       <div class="field"><label for="rf-cu">Cuisine tags (comma separated)</label><input id="rf-cu" name="cuisines" class="input" value="${esc(r.cuisines.join(', '))}" placeholder="BBQ, Seafood"></div>
       <div class="field"><label for="rf-bill">Average bill per person (PKR)</label><input id="rf-bill" name="avgBill" type="number" min="1" inputmode="numeric" class="input" value="${r.avgBill || ''}"></div>
       <div class="field full"><span class="lbl">Cover image</span>
         <div class="img-up"><img class="pv" id="coverPv" alt="Cover preview" src="${esc(r.cover)}" onerror="this.style.visibility='hidden'" onload="this.style.visibility='visible'">
-          <div style="display:grid;gap:.6rem"><input type="hidden" name="cover" value="${esc(r.cover)}"><input class="input" data-bind="coverUrl" placeholder="Paste an image URL" value="${r.cover && !r.cover.startsWith('data:') ? esc(r.cover) : ''}" aria-label="Cover image URL"><input class="file-in" type="file" accept="image/*" data-change="coverFile" aria-label="Upload cover image"><span class="help">Uploads are resized and stored on this device.</span></div></div></div>
+          <div style="display:grid;gap:.6rem"><input type="hidden" name="cover" value="${esc(r.cover)}"><input class="input" data-bind="coverUrl" placeholder="Paste an image URL" value="${r.cover && !r.cover.startsWith('data:') ? esc(r.cover) : ''}" aria-label="Cover image URL"><input class="file-in" type="file" accept="image/*" data-change="coverFile" aria-label="Upload cover image"><span class="help">Uploads are compressed and saved to the live database.</span></div></div></div>
       <div class="field full"><label for="rf-about">Short description</label><textarea id="rf-about" name="about" class="textarea" style="min-height:80px" maxlength="400">${esc(r.about || '')}</textarea></div>
       <div class="field"><label for="rf-web">Official website URL</label><input id="rf-web" name="website" class="input" value="${esc(r.website || '')}" placeholder="https://"></div>
       <div class="field"><label for="rf-fp">Foodpanda URL</label><input id="rf-fp" name="foodpanda" class="input" value="${esc(r.foodpanda || '')}" placeholder="https://www.foodpanda.pk/..."></div>
@@ -2015,6 +2082,9 @@ ACTIONS.adResDel = async (_t, [id]) => {
   const r = RS(id);
   if (!r) return;
   if (await confirmDialog(`Delete ${r.name}? Its deals and reviews will be removed too.`)) {
+    const rmDeals = S.deals.filter((d) => d.restId === id).map((d) => d.id);
+    const rmRevs = S.reviews.filter((v) => v.restId === id).map((v) => v.id);
+    const rmToks = S.tokens.filter((t) => t.restId === id).map((t) => t.id);
     S.restaurants = S.restaurants.filter((x) => x.id !== id);
     S.deals = S.deals.filter((d) => d.restId !== id);
     S.reviews = S.reviews.filter((v) => v.restId !== id);
@@ -2022,6 +2092,11 @@ ACTIONS.adResDel = async (_t, [id]) => {
     if (S.seatConfig) delete S.seatConfig[id];
     if (AD.discRest === id) AD.discRest = S.restaurants[0]?.id || '';
     if (AD.seatRest === id) AD.seatRest = S.restaurants[0]?.id || '';
+    deleteRestaurantFromCloud(id).catch((err) => console.warn('Cloud delete rest:', err));
+    deleteSeatConfigFromCloud(id).catch((err) => console.warn('Cloud delete seatConfig:', err));
+    rmDeals.forEach((did) => deleteDealFromCloud(did).catch((err) => console.warn('Cloud delete deal:', err)));
+    rmRevs.forEach((rid) => deleteReviewFromCloud(rid).catch((err) => console.warn('Cloud delete rev:', err)));
+    rmToks.forEach((tid) => deleteTokenFromCloud(tid).catch((err) => console.warn('Cloud delete tok:', err)));
     save();
     renderAdmin();
     toast('Restaurant deleted.');
@@ -2059,7 +2134,7 @@ CHANGE.coverFile = async (el) => {
   const file = inp.files?.[0];
   if (!file || !inp.form) return;
   try {
-    const d = await readImage(file, 1400, 'image/jpeg', 0.8);
+    const d = await readImage(file, 1000, 'image/jpeg', 0.72);
     field(inp.form, 'cover').value = d;
     const pv = $<HTMLImageElement>('#coverPv');
     if (pv) pv.src = d;
@@ -2138,7 +2213,9 @@ FORMS.restaurant = (form) => {
     popular,
   };
 
+  const subName = field(form, 'submittedBy')?.value.trim();
   const id = form.dataset.id;
+  let savedRestId = id || '';
   if (id) {
     const r = RS(id);
     if (r) {
@@ -2146,17 +2223,37 @@ FORMS.restaurant = (form) => {
       S.deals.forEach((d) => {
         if (d.restId === id && d.branchId !== 'all' && !keep.has(d.branchId)) d.branchId = 'all';
       });
-      Object.assign(r, data);
+      Object.assign(r, {
+        ...data,
+        ...(subName ? { submittedBy: subName } : r.submittedBy ? { submittedBy: r.submittedBy } : {}),
+      });
     }
   } else {
-    const nid = 'r_' + uid();
-    S.restaurants.push({ id: nid, ...data, restDiscounts: [], sponsorDiscounts: [] });
-    if (!AD.discRest) AD.discRest = nid;
+    savedRestId = 'r_' + uid();
+    S.restaurants.push({
+      id: savedRestId,
+      ...data,
+      restDiscounts: [],
+      sponsorDiscounts: [],
+      createdAt: Date.now(),
+      submittedBy: subName || 'Guest Diner',
+    });
+    if (!AD.discRest) AD.discRest = savedRestId;
+  }
+  const targetRest = S.restaurants.find((x) => x.id === savedRestId);
+  if (targetRest) {
+    syncRestaurantToCloud(targetRest).catch((err) => console.warn('Cloud restaurant sync:', err));
   }
   if (!save()) return;
   closeModal();
-  renderAdmin();
-  toast(id ? 'Restaurant updated.' : 'Restaurant added. Add its bank offers in Discounts & deals.');
+  if (AD.open) {
+    renderAdmin();
+  } else if (!id && savedRestId) {
+    location.hash = '#/r/' + savedRestId;
+  } else if (!location.hash || location.hash === '#/' || location.hash.startsWith('#/r/')) {
+    route(true);
+  }
+  toast(id ? 'Restaurant updated.' : 'Restaurant added! Visible in directory & Admin activity.');
 };
 
 BIND.adDiscRest = (el) => {
@@ -2240,6 +2337,7 @@ ACTIONS.adDiscDel = async (_t, [k, id]) => {
   if (!r || !(await confirmDialog('Delete this discount?'))) return;
   if (k === 'rest') r.restDiscounts = r.restDiscounts.filter((x) => x.id !== id);
   else r.sponsorDiscounts = r.sponsorDiscounts.filter((x) => x.id !== id);
+  syncRestaurantToCloud(r).catch((err) => console.warn('Cloud discount sync:', err));
   save();
   renderAdmin();
   toast('Discount removed.');
@@ -2277,6 +2375,7 @@ FORMS.discount = (form) => {
   } else {
     list.push({ id: uid(), ...rec });
   }
+  syncRestaurantToCloud(r).catch((err) => console.warn('Cloud discount sync:', err));
   if (!save()) return;
   closeModal();
   renderAdmin();
@@ -2334,6 +2433,7 @@ ACTIONS.adDealEdit = (_t, [id]) => openDealForm(id);
 ACTIONS.adDealDel = async (_t, [id]) => {
   if (await confirmDialog('Delete this group deal?')) {
     S.deals = S.deals.filter((d) => d.id !== id);
+    deleteDealFromCloud(id).catch((err) => console.warn('Cloud delete deal:', err));
     save();
     renderAdmin();
     toast('Deal deleted.');
@@ -2343,6 +2443,7 @@ ACTIONS.adDealToggle = (_t, [id]) => {
   const d = S.deals.find((x) => x.id === id);
   if (d) {
     d.active = !d.active;
+    syncDealToCloud(d).catch((err) => console.warn('Cloud toggle deal:', err));
     save();
     renderAdmin();
   }
@@ -2390,11 +2491,17 @@ FORMS.deal = (form) => {
     active: fActive.checked,
   };
   const id = form.dataset.id;
+  let savedDealId = id || '';
   if (id) {
     const existing = S.deals.find((x) => x.id === id);
     if (existing) Object.assign(existing, rec);
   } else {
-    S.deals.push({ id: uid(), ...rec });
+    savedDealId = uid();
+    S.deals.push({ id: savedDealId, ...rec });
+  }
+  const targetDeal = S.deals.find((x) => x.id === savedDealId);
+  if (targetDeal) {
+    syncDealToCloud(targetDeal).catch((err) => console.warn('Cloud deal sync:', err));
   }
   if (!save()) return;
   closeModal();
@@ -2415,6 +2522,7 @@ BIND.adRevQ = (el) => {
 ACTIONS.adRevDel = async (_t, [id]) => {
   if (await confirmDialog('Delete this review permanently?')) {
     S.reviews = S.reviews.filter((v) => v.id !== id);
+    deleteReviewFromCloud(id).catch((err) => console.warn('Cloud delete review:', err));
     save();
     renderAdmin();
     toast('Review deleted.');
@@ -2424,6 +2532,7 @@ ACTIONS.adTokToggle = (_t, [id]) => {
   const k = S.tokens.find((x) => x.id === id);
   if (k) {
     k.status = k.status === 'redeemed' ? 'active' : 'redeemed';
+    syncTokenToCloud(k).catch((err) => console.warn('Cloud toggle token:', err));
     save();
     renderAdmin();
   }
@@ -2554,22 +2663,73 @@ ACTIONS.adSeatCap = (_t, [idStr, deltaStr]) => {
   const maxCap = bp.z === 'bar' ? 4 : 8;
   const nextSeats = clamp(eff.seats + Number(deltaStr), 1, maxCap);
   setSeatOverride(r.id, tableId, { seats: nextSeats });
+  if (S.seatConfig?.[r.id]) {
+    syncSeatConfigToCloud(r.id, S.seatConfig[r.id]).catch((err) => console.warn('Cloud seat config:', err));
+  }
   save();
   renderAdmin();
+};
+
+ACTIONS.adSeatToggleSeat = (_t, [idStr, seatStr]) => {
+  const r = RS(AD.seatRest) || S.restaurants[0];
+  if (!r) return;
+  const tableId = Number(idStr);
+  const seatNum = Number(seatStr);
+  const bp = getWalkTableBlueprint(r).find((x) => x.id === tableId);
+  if (!bp) return;
+
+  const res = toggleAdminSeatHold(r, bp, seatNum);
+  res.modifiedTokens.forEach((tok) => syncTokenToCloud(tok).catch((err) => console.warn('Cloud toggle seat tok:', err)));
+  if (S.seatConfig?.[r.id]) {
+    syncSeatConfigToCloud(r.id, S.seatConfig[r.id]).catch((err) => console.warn('Cloud seat config:', err));
+  }
+  save();
+  renderAdmin();
+  toast(
+    res.action === 'released_user'
+      ? `Seat ${seatNum} removed from user booking & freed in Walk-3D.`
+      : res.action === 'freed_admin'
+        ? `Seat ${seatNum} released & open in Walk-3D.`
+        : `Seat ${seatNum} marked as Booked / Held.`
+  );
+};
+
+ACTIONS.adTokUnseat = (_t, [id]) => {
+  const tok = releaseBookingSeats(id);
+  if (!tok) return;
+  syncTokenToCloud(tok).catch((err) => console.warn('Cloud unseat tok:', err));
+  if (S.seatConfig?.[tok.restId]) {
+    syncSeatConfigToCloud(tok.restId, S.seatConfig[tok.restId]).catch((err) => console.warn('Cloud seat config:', err));
+  }
+  save();
+  renderAdmin();
+  toast('Booking removed from 3D floor — seats are remaining/free again.');
 };
 
 ACTIONS.adSeatStatus = (_t, [idStr, nextStatus]) => {
   const r = RS(AD.seatRest) || S.restaurants[0];
   if (!r) return;
   const tableId = Number(idStr);
-  setSeatOverride(r.id, tableId, { status: nextStatus as WalkSeatStatus });
+  const bp = getWalkTableBlueprint(r).find((x) => x.id === tableId);
+  const seats = bp ? getEffectiveWalkTable(r, bp).seats : 4;
+  setSeatOverride(r.id, tableId, {
+    status: nextStatus as WalkSeatStatus,
+    ...(nextStatus === 'reserved'
+      ? { heldSeats: Array.from({ length: seats }, (_, i) => i + 1) }
+      : nextStatus === 'default'
+        ? { heldSeats: [] }
+        : {}),
+  });
+  if (S.seatConfig?.[r.id]) {
+    syncSeatConfigToCloud(r.id, S.seatConfig[r.id]).catch((err) => console.warn('Cloud seat config:', err));
+  }
   save();
   renderAdmin();
   toast(
     nextStatus === 'removed'
       ? `Removed ${tableId} from 3D floor.`
       : nextStatus === 'reserved'
-        ? `Held ${tableId} as Reserved in 3D.`
+        ? `All seats on ${tableId} held as Booked in 3D.`
         : `Restored ${tableId} to 3D floor.`
   );
 };
@@ -2578,10 +2738,15 @@ ACTIONS.adSeatFree = (_t, [idStr]) => {
   const r = RS(AD.seatRest) || S.restaurants[0];
   if (!r) return;
   const tableId = Number(idStr);
+  const affectedToks = S.tokens.filter((t) => t.restId === r.id && t.tableId === tableId);
   releaseTableBooking(r.id, tableId, false);
+  affectedToks.forEach((t) => syncTokenToCloud(t).catch((err) => console.warn('Cloud release tok:', err)));
+  if (S.seatConfig?.[r.id]) {
+    syncSeatConfigToCloud(r.id, S.seatConfig[r.id]).catch((err) => console.warn('Cloud seat config:', err));
+  }
   save();
   renderAdmin();
-  toast('Seat freed & available in Walk-3D.');
+  toast('All seats freed & available in Walk-3D.');
 };
 
 ACTIONS.adSeatModal = (_t, [idStr, mode]) => {
@@ -2597,6 +2762,9 @@ ACTIONS.adSeatRestoreAll = () => {
     const eff = getEffectiveWalkTable(r, bp);
     if (eff.removed) setSeatOverride(r.id, bp.id, { status: 'default' });
   });
+  if (S.seatConfig?.[r.id]) {
+    syncSeatConfigToCloud(r.id, S.seatConfig[r.id]).catch((err) => console.warn('Cloud seat config:', err));
+  }
   save();
   renderAdmin();
   toast('All removed 3D tables and bar spots restored.');
@@ -2612,11 +2780,16 @@ ACTIONS.adTokEdit = (_t, [id]) => openTokenModal(id);
 ACTIONS.adTokDel = async (_t, [id]) => {
   const tok = S.tokens.find((x) => x.id === id);
   if (!tok) return;
-  if (await confirmDialog(`Revoke voucher ${tok.code} for ${tok.name}? Any linked 3D seat will become free.`)) {
+  if (await confirmDialog(`Revoke voucher ${tok.code} for ${tok.name}? Any linked 3D seats will become free.`)) {
+    const restId = tok.restId;
     if (tok.tableId) {
-      releaseTableBooking(tok.restId, tok.tableId, false);
+      releaseBookingSeats(id);
+      if (S.seatConfig?.[restId]) {
+        syncSeatConfigToCloud(restId, S.seatConfig[restId]).catch((err) => console.warn('Cloud seat config:', err));
+      }
     }
     S.tokens = S.tokens.filter((x) => x.id !== id);
+    deleteTokenFromCloud(id).catch((err) => console.warn('Cloud revoke token:', err));
     save();
     renderAdmin();
     toast('Voucher revoked.');
@@ -2710,23 +2883,40 @@ FORMS.seatBooking = (form) => {
 
     if (existing) {
       Object.assign(existing, patch);
+      syncTokenToCloud(existing).catch((err) => console.warn('Cloud seat token:', err));
     } else {
-      S.tokens.unshift({
+      const createdTok: TokenRecord = {
         id: uid(),
         dealId: 'admin_seat',
         issuedAt: now,
         expiresAt: now + TOKEN_DAYS * 86400000,
         ...(patch as Omit<TokenRecord, 'id' | 'dealId' | 'issuedAt' | 'expiresAt'>),
-      });
+      };
+      S.tokens.unshift(createdTok);
+      syncTokenToCloud(createdTok).catch((err) => console.warn('Cloud seat token:', err));
     }
     if (status === 'available') status = 'default';
+    setSeatOverride(r.id, tableId, { status, seats, note, heldSeats: [] });
   } else {
     S.tokens.forEach((t) => {
-      if (t.restId === r.id && t.tableId === bp.id) delete t.tableId;
+      if (t.restId === r.id && t.tableId === bp.id) {
+        delete t.tableId;
+        delete t.zone;
+        delete t.seatNumbers;
+        syncTokenToCloud(t).catch((err) => console.warn('Cloud clear seat tok:', err));
+      }
+    });
+    setSeatOverride(r.id, tableId, {
+      status,
+      seats,
+      note,
+      ...(status === 'available' ? { heldSeats: [] } : status === 'reserved' ? { heldSeats: Array.from({ length: seats }, (_, i) => i + 1) } : {}),
     });
   }
 
-  setSeatOverride(r.id, tableId, { status, seats, note });
+  if (S.seatConfig?.[r.id]) {
+    syncSeatConfigToCloud(r.id, S.seatConfig[r.id]).catch((err) => console.warn('Cloud seat config:', err));
+  }
   if (!save()) return;
   closeModal();
   renderAdmin();
@@ -2809,6 +2999,10 @@ FORMS.tokenEdit = (form) => {
     setSeatOverride(r.id, prevTid, { status: 'available' });
   }
 
+  syncTokenToCloud(tok).catch((err) => console.warn('Cloud edit token:', err));
+  if (S.seatConfig?.[r.id]) {
+    syncSeatConfigToCloud(r.id, S.seatConfig[r.id]).catch((err) => console.warn('Cloud seat config:', err));
+  }
   if (!save()) return;
   closeModal();
   renderAdmin();
@@ -2839,6 +3033,103 @@ window.addEventListener('storage', (e) => {
       if (AD.open) renderAdmin();
     }
   }
+});
+
+const knownCloudRests = new Set<string>();
+const knownCloudDeals = new Set<string>();
+const knownCloudRevs = new Set<string>();
+const knownCloudTokens = new Set<string>();
+const knownCloudSeats = new Set<string>();
+let cloudRefreshTimer: number | null = null;
+
+function scheduleCloudRefresh(): void {
+  saveState();
+  if (cloudRefreshTimer) window.clearTimeout(cloudRefreshTimer);
+  cloudRefreshTimer = window.setTimeout(() => {
+    cloudRefreshTimer = null;
+    if (modals.length) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.id === 'f-q') {
+      refreshGrid();
+    } else if (!active || !active.closest('#app input, #app select, #app textarea')) {
+      route(true);
+    }
+    if (AD.open) renderAdmin();
+  }, 140);
+}
+
+listenToCloudData({
+  onRestaurants: (cloudRests) => {
+    const incomingIds = new Set(cloudRests.map((r) => r.id));
+    const hadKnown = knownCloudRests.size > 0;
+    if (!cloudRests.length && !hadKnown) return;
+    S.restaurants = S.restaurants.filter((r) => !knownCloudRests.has(r.id) || incomingIds.has(r.id));
+    knownCloudRests.clear();
+    for (const r of cloudRests) {
+      knownCloudRests.add(r.id);
+      const idx = S.restaurants.findIndex((x) => x.id === r.id);
+      if (idx >= 0) S.restaurants[idx] = r;
+      else S.restaurants.push(r);
+    }
+    scheduleCloudRefresh();
+  },
+  onDeals: (cloudDeals) => {
+    const incomingIds = new Set(cloudDeals.map((d) => d.id));
+    const hadKnown = knownCloudDeals.size > 0;
+    if (!cloudDeals.length && !hadKnown) return;
+    S.deals = S.deals.filter((d) => !knownCloudDeals.has(d.id) || incomingIds.has(d.id));
+    knownCloudDeals.clear();
+    for (const d of cloudDeals) {
+      knownCloudDeals.add(d.id);
+      const idx = S.deals.findIndex((x) => x.id === d.id);
+      if (idx >= 0) S.deals[idx] = d;
+      else S.deals.push(d);
+    }
+    scheduleCloudRefresh();
+  },
+  onReviews: (cloudRevs) => {
+    const incomingIds = new Set(cloudRevs.map((r) => r.id));
+    const hadKnown = knownCloudRevs.size > 0;
+    if (!cloudRevs.length && !hadKnown) return;
+    S.reviews = S.reviews.filter((r) => !knownCloudRevs.has(r.id) || incomingIds.has(r.id));
+    knownCloudRevs.clear();
+    for (const rv of cloudRevs) {
+      knownCloudRevs.add(rv.id);
+      const idx = S.reviews.findIndex((x) => x.id === rv.id);
+      if (idx >= 0) S.reviews[idx] = rv;
+      else S.reviews.push(rv);
+    }
+    scheduleCloudRefresh();
+  },
+  onTokens: (cloudTokens) => {
+    const incomingIds = new Set(cloudTokens.map((t) => t.id));
+    const hadKnown = knownCloudTokens.size > 0;
+    if (!cloudTokens.length && !hadKnown) return;
+    S.tokens = S.tokens.filter((t) => !knownCloudTokens.has(t.id) || incomingIds.has(t.id));
+    knownCloudTokens.clear();
+    for (const tok of cloudTokens) {
+      knownCloudTokens.add(tok.id);
+      const idx = S.tokens.findIndex((x) => x.id === tok.id);
+      if (idx >= 0) S.tokens[idx] = tok;
+      else S.tokens.push(tok);
+    }
+    scheduleCloudRefresh();
+  },
+  onSeatConfigs: (cloudConfigs) => {
+    const incomingIds = new Set(cloudConfigs.map((c) => c.restId));
+    const hadKnown = knownCloudSeats.size > 0;
+    if (!cloudConfigs.length && !hadKnown) return;
+    if (!S.seatConfig) S.seatConfig = {};
+    for (const k of [...knownCloudSeats]) {
+      if (!incomingIds.has(k)) delete S.seatConfig[k];
+    }
+    knownCloudSeats.clear();
+    for (const cfg of cloudConfigs) {
+      knownCloudSeats.add(cfg.restId);
+      S.seatConfig[cfg.restId] = cfg.tables;
+    }
+    scheduleCloudRefresh();
+  },
 });
 
 const yrEl = $('#yr');

@@ -69,6 +69,8 @@ export interface Restaurant {
   popular: PopularItem[];
   restDiscounts: BankDiscount[];
   sponsorDiscounts: BankDiscount[];
+  createdAt?: number;
+  submittedBy?: string;
 }
 
 export interface Deal {
@@ -111,6 +113,7 @@ export type WalkSeatStatus = 'default' | 'available' | 'reserved' | 'removed';
 export interface WalkSeatOverride {
   status: WalkSeatStatus;
   seats?: number;
+  heldSeats?: number[];
   note?: string;
 }
 
@@ -1465,7 +1468,11 @@ export function setSeatOverride(restId: string, tableId: number, patch: Partial<
   }
   const cur = S.seatConfig[restId][key] || { status: 'default' as WalkSeatStatus };
   const next: WalkSeatOverride = { ...cur, ...patch };
-  if (next.status === 'default' && !next.seats && !next.note) {
+  if (next.heldSeats) {
+    next.heldSeats = [...new Set(next.heldSeats)].filter((n) => n >= 1).sort((a, b) => a - b);
+    if (!next.heldSeats.length) delete next.heldSeats;
+  }
+  if (next.status === 'default' && !next.seats && !next.note && !next.heldSeats?.length) {
     delete S.seatConfig[restId][key];
   } else {
     S.seatConfig[restId][key] = next;
@@ -1484,10 +1491,15 @@ export interface EffectiveWalkTableState {
   bookings: TokenRecord[];
   activeBooking?: TokenRecord;
   seats: number;
+  userBookedSeats: number[];
+  adminHeldSeats: number[];
+  bookedSeats: number[];
+  remainingSeats: number[];
+  remainingCount: number;
   removed: boolean;
   isBooked: boolean;
   isAvailable: boolean;
-  stateKind: 'available' | 'booked_user' | 'reserved_admin' | 'removed';
+  stateKind: 'available' | 'partial' | 'booked_user' | 'reserved_admin' | 'removed';
 }
 
 export function getEffectiveWalkTable(r: Restaurant, bp: WalkTableBlueprint): EffectiveWalkTableState {
@@ -1497,17 +1509,44 @@ export function getEffectiveWalkTable(r: Restaurant, bp: WalkTableBlueprint): Ef
   const seats = override?.seats && override.seats >= 1 ? override.seats : bp.s;
   const removed = override?.status === 'removed';
 
+  const userSet = new Set<number>();
+  bookings.forEach((tok) => {
+    if (tok.seatNumbers && tok.seatNumbers.length) {
+      tok.seatNumbers.forEach((n) => {
+        if (n >= 1 && n <= seats) userSet.add(n);
+      });
+    } else {
+      const cnt = Math.min(seats, Math.max(1, tok.persons || seats));
+      for (let i = 1; i <= cnt; i++) userSet.add(i);
+    }
+  });
+
+  const adminSet = new Set<number>();
+  if (override?.heldSeats?.length) {
+    override.heldSeats.forEach((n) => {
+      if (n >= 1 && n <= seats) adminSet.add(n);
+    });
+  }
+  if (override?.status === 'reserved' || (override?.status !== 'available' && !bp.defaultFree && !bookings.length && !override?.heldSeats)) {
+    for (let i = 1; i <= seats; i++) adminSet.add(i);
+  }
+
+  const allBookedSet = new Set<number>([...userSet, ...adminSet]);
+  const userBookedSeats = [...userSet].sort((a, b) => a - b);
+  const adminHeldSeats = [...adminSet].filter((n) => !userSet.has(n)).sort((a, b) => a - b);
+  const bookedSeats = [...allBookedSet].sort((a, b) => a - b);
+  const remainingSeats = Array.from({ length: seats }, (_, i) => i + 1).filter((n) => !allBookedSet.has(n));
+  const remainingCount = removed ? 0 : remainingSeats.length;
+
   let stateKind: EffectiveWalkTableState['stateKind'];
   if (removed) {
     stateKind = 'removed';
-  } else if (override?.status === 'available') {
-    stateKind = 'available';
-  } else if (activeBooking) {
-    stateKind = 'booked_user';
-  } else if (override?.status === 'reserved') {
-    stateKind = 'reserved_admin';
+  } else if (remainingCount === 0) {
+    stateKind = bookings.length ? 'booked_user' : 'reserved_admin';
+  } else if (bookedSeats.length > 0) {
+    stateKind = 'partial';
   } else {
-    stateKind = bp.defaultFree ? 'available' : 'reserved_admin';
+    stateKind = 'available';
   }
 
   return {
@@ -1516,9 +1555,14 @@ export function getEffectiveWalkTable(r: Restaurant, bp: WalkTableBlueprint): Ef
     bookings,
     activeBooking,
     seats,
+    userBookedSeats,
+    adminHeldSeats,
+    bookedSeats,
+    remainingSeats,
+    remainingCount,
     removed,
-    isBooked: stateKind === 'booked_user' || stateKind === 'reserved_admin',
-    isAvailable: stateKind === 'available',
+    isBooked: !removed && remainingCount === 0,
+    isAvailable: !removed && remainingCount > 0,
     stateKind,
   };
 }
@@ -1530,10 +1574,86 @@ export function releaseTableBooking(restId: string, tableId: number, revokeVouch
     S.tokens.forEach((t) => {
       if (t.restId === restId && t.tableId === tableId) {
         delete t.tableId;
+        delete t.seatNumbers;
       }
     });
   }
-  setSeatOverride(restId, tableId, { status: 'available' });
+  setSeatOverride(restId, tableId, { status: 'available', heldSeats: [] });
+}
+
+export function releaseBookingSeats(tokenId: string): TokenRecord | undefined {
+  const tok = S.tokens.find((t) => t.id === tokenId);
+  if (!tok) return undefined;
+  const rid = tok.restId;
+  const tid = tok.tableId;
+  delete tok.tableId;
+  delete tok.zone;
+  delete tok.seatNumbers;
+  if (tid) {
+    const r = RS(rid);
+    const bp = r ? getWalkTableBlueprint(r).find((x) => x.id === tid) : undefined;
+    if (bp && !bp.defaultFree) {
+      setSeatOverride(rid, tid, { status: 'available' });
+    }
+  }
+  return tok;
+}
+
+export function toggleAdminSeatHold(
+  r: Restaurant,
+  bp: WalkTableBlueprint,
+  seatNum: number
+): { action: 'released_user' | 'freed_admin' | 'held_admin'; modifiedTokens: TokenRecord[] } {
+  const eff = getEffectiveWalkTable(r, bp);
+  const modifiedTokens: TokenRecord[] = [];
+
+  if (eff.userBookedSeats.includes(seatNum)) {
+    // Admin removes this user-booked seat from active bookings
+    eff.bookings.forEach((tok) => {
+      const seatsForTok =
+        tok.seatNumbers && tok.seatNumbers.length
+          ? [...tok.seatNumbers]
+          : Array.from({ length: Math.min(eff.seats, Math.max(1, tok.persons || eff.seats)) }, (_, i) => i + 1);
+      if (seatsForTok.includes(seatNum)) {
+        const nextSeats = seatsForTok.filter((n) => n !== seatNum);
+        if (nextSeats.length) {
+          tok.seatNumbers = nextSeats;
+          tok.persons = nextSeats.length;
+          tok.seating = `${walkZoneLabel(r, bp.z)} · ${bp.z === 'bar' ? `Bar Spot ${bp.id}` : `Table ${bp.id}`} · ${nextSeats
+            .map((n) => `Seat ${pad(n)}`)
+            .join(', ')}`;
+        } else {
+          delete tok.tableId;
+          delete tok.zone;
+          delete tok.seatNumbers;
+        }
+        modifiedTokens.push(tok);
+      }
+    });
+    const nextHeld = eff.adminHeldSeats.filter((n) => n !== seatNum);
+    setSeatOverride(r.id, bp.id, {
+      status: bp.defaultFree || nextHeld.length ? 'default' : 'available',
+      heldSeats: nextHeld,
+    });
+    return { action: 'released_user', modifiedTokens };
+  }
+
+  if (eff.adminHeldSeats.includes(seatNum)) {
+    const nextHeld = eff.adminHeldSeats.filter((n) => n !== seatNum);
+    setSeatOverride(r.id, bp.id, {
+      status: !bp.defaultFree && nextHeld.length === 0 ? 'available' : 'default',
+      heldSeats: nextHeld,
+    });
+    return { action: 'freed_admin', modifiedTokens };
+  }
+
+  // Otherwise mark this free seat as Held/Booked by Admin
+  const nextHeld = [...eff.adminHeldSeats, seatNum];
+  setSeatOverride(r.id, bp.id, {
+    status: 'default',
+    heldSeats: nextHeld,
+  });
+  return { action: 'held_admin', modifiedTokens };
 }
 
 function rr(x: CanvasRenderingContext2D, l: number, t: number, w: number, h: number, r: number): void {
