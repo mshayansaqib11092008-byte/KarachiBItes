@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDocFromServer,
   getDocs,
@@ -17,8 +18,27 @@ import type { Deal, Restaurant, Review, TokenRecord, WalkSeatOverride } from './
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
+function initDb() {
+  if (typeof window === 'undefined') {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        ignoreUndefinedProperties: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
 // CRITICAL: Always pass firebaseConfig.firestoreDatabaseId (never default to '(default)')
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = initDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
